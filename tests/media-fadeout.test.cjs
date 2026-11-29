@@ -40,6 +40,8 @@ function harness(option = true) {
 	panel.getInactiveMediaElement = () => (panel.imageOneContainer.style.opacity == 0 ? panel.imageOne : panel.imageTwo);
 	panel.releaseMediaElement = (element) => releases.push(element);
 	for (const method of [
+		"applyPendingPlaylistStyle",
+		"updateInfoContainerVisibility",
 		"setMediaDataInfo",
 		"setMediaDimensions",
 		"setImageURLEntityState",
