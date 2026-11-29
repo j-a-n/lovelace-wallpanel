@@ -2423,7 +2423,6 @@ function initWallpanel() {
 			}
 			if (config.image_url) {
 				config.image_url = normalizeImageUrl(config.image_url);
-				config.show_images = true;
 			}
 			if (mediaSourceType() === "unsplash-api" && config.media_list_update_interval < 90) {
 				config.media_list_update_interval = 90;
@@ -2917,16 +2916,32 @@ function initWallpanel() {
 				wallpanel.moveInfoBox(0, 0);
 			}
 
+			const prevBaseConfig = this.baseConfig;
 			const playlistChanged = JSON.stringify(oldConfig?.playlist) != JSON.stringify(config?.playlist);
+			const baseConfigSourceChange =
+				this.isPlaylistActive() &&
+				prevBaseConfig &&
+				(prevBaseConfig.image_url != config.image_url ||
+					prevBaseConfig.media_order != config.media_order ||
+					prevBaseConfig.media_list_max_size != config.media_list_max_size ||
+					JSON.stringify(prevBaseConfig.exclude_filenames) != JSON.stringify(config.exclude_filenames) ||
+					JSON.stringify(prevBaseConfig.exclude_media_types) != JSON.stringify(config.exclude_media_types) ||
+					prevBaseConfig.immich_shared_albums != config.immich_shared_albums ||
+					prevBaseConfig.immich_memories != config.immich_memories ||
+					prevBaseConfig.immich_favorites != config.immich_favorites ||
+					JSON.stringify(prevBaseConfig.immich_album_names) != JSON.stringify(config.immich_album_names) ||
+					JSON.stringify(prevBaseConfig.immich_tag_names) != JSON.stringify(config.immich_tag_names) ||
+					JSON.stringify(prevBaseConfig.immich_persons) != JSON.stringify(config.immich_persons) ||
+					JSON.stringify(prevBaseConfig.immich_exclude_tag_names) != JSON.stringify(config.immich_exclude_tag_names));
 			if (this.isPlaylistActive()) {
-				if (playlistChanged) {
-					// Saved per-item state is indexed by position and is invalid once the playlist changes
+				if (playlistChanged || baseConfigSourceChange) {
+					// Saved per-item state is indexed by position and is invalid once the playlist or inherited source settings change
 					this.playlistState = [];
 				}
 				this.baseConfig = { ...config };
 				this.applyPlaylistItem(
 					this.playlistIndex,
-					!playlistChanged && Boolean(this.mediaList && this.mediaList.length > 0)
+					!playlistChanged && !baseConfigSourceChange && Boolean(this.mediaList && this.mediaList.length > 0)
 				);
 				// The current item stays on screen during a reconfigure, so apply its styles immediately
 				this.applyPendingPlaylistStyle();
@@ -4569,148 +4584,161 @@ function initWallpanel() {
 				logger.debug("Already switching media");
 				return;
 			}
-			if (this.afterFadeoutTimer) {
-				clearTimeout(this.afterFadeoutTimer);
-				this.afterFadeoutTimer = null;
-			}
-
-			if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start") {
-				// A list refresh for the current item is in flight; advancing now would let its
-				// result overwrite the next item's media list. Timed switches retry on the next tick;
-				// a manual next/previous is queued and replayed once the refresh completes.
-				if (eventType === "user_action") {
-					this.deferredUserSwitchDirection = this.mediaListDirection;
-					logger.debug("Media list update in progress, queueing manual playlist switch");
-				} else {
-					logger.debug("Media list update in progress, deferring playlist advance");
+			// Hold the lock across the entire switch (including any awaited list refresh) so
+			// concurrent callers (e.g. a reconfigure callback) cannot race on the same media buffer.
+			this.updatingMedia = true;
+			try {
+				if (this.afterFadeoutTimer) {
+					clearTimeout(this.afterFadeoutTimer);
+					this.afterFadeoutTimer = null;
 				}
-				return;
-			}
 
-			const playlistIndexBefore = this.playlistIndex;
-			if (this.isPlaylistActive()) {
-				if (eventType === "start") {
-					this.skipPlaylistItem = false;
-					this.applyPlaylistItem(this.playlistIndex, Boolean(this.mediaList && this.mediaList.length > 0));
-					this.playlistCycle = 1;
-				} else if (eventType === "entity_update" || eventType === "reconfigure") {
-					// An entity state change or a configuration reload refreshes the current item
-					// and must not consume a playlist cycle
-				} else {
-					const currentItem = this.getCurrentPlaylistItem();
-					const targetCycles = Math.max(1, parseInt(currentItem?.cycles, 10) || 1);
-					const forceAdvance = this.skipPlaylistItem;
-					this.skipPlaylistItem = false;
-
-					if (this.mediaListDirection === "backwards") {
-						if (!forceAdvance && this.playlistCycle > 1) {
-							this.playlistCycle--;
-						} else {
-							const prevIndex = (this.playlistIndex - 1 + config.playlist.length) % config.playlist.length;
-							this.applyPlaylistItem(prevIndex, true);
-							const newItem = this.getCurrentPlaylistItem();
-							this.playlistCycle = Math.max(1, parseInt(newItem?.cycles, 10) || 1);
-						}
+				if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start") {
+					// A list refresh for the current item is in flight; advancing now would let its
+					// result overwrite the next item's media list. Timed switches retry on the next tick;
+					// a manual next/previous is queued and replayed once the refresh completes.
+					if (eventType === "user_action") {
+						this.deferredUserSwitchDirection = this.mediaListDirection;
+						logger.debug("Media list update in progress, queueing manual playlist switch");
 					} else {
-						if (!forceAdvance && this.playlistCycle < targetCycles) {
-							this.playlistCycle++;
+						logger.debug("Media list update in progress, deferring playlist advance");
+					}
+					return;
+				}
+
+				const playlistIndexBefore = this.playlistIndex;
+				if (this.isPlaylistActive()) {
+					if (eventType === "start") {
+						this.skipPlaylistItem = false;
+						this.applyPlaylistItem(this.playlistIndex, Boolean(this.mediaList && this.mediaList.length > 0));
+						this.playlistCycle = 1;
+					} else if (eventType === "entity_update" || eventType === "reconfigure") {
+						// An entity state change or a configuration reload refreshes the current item
+						// and must not consume a playlist cycle
+					} else {
+						const currentItem = this.getCurrentPlaylistItem();
+						const targetCycles = Math.max(1, parseInt(currentItem?.cycles, 10) || 1);
+						const forceAdvance = this.skipPlaylistItem;
+						this.skipPlaylistItem = false;
+
+						if (this.mediaListDirection === "backwards") {
+							if (!forceAdvance && this.playlistCycle > 1) {
+								this.playlistCycle--;
+							} else {
+								const prevIndex = (this.playlistIndex - 1 + config.playlist.length) % config.playlist.length;
+								this.applyPlaylistItem(prevIndex, true);
+								const newItem = this.getCurrentPlaylistItem();
+								this.playlistCycle = Math.max(1, parseInt(newItem?.cycles, 10) || 1);
+							}
 						} else {
-							const nextIndex = (this.playlistIndex + 1) % config.playlist.length;
-							this.applyPlaylistItem(nextIndex, true);
-							this.playlistCycle = 1;
+							if (!forceAdvance && this.playlistCycle < targetCycles) {
+								this.playlistCycle++;
+							} else {
+								const nextIndex = (this.playlistIndex + 1) % config.playlist.length;
+								this.applyPlaylistItem(nextIndex, true);
+								this.playlistCycle = 1;
+							}
 						}
 					}
-				}
 
-				if (!this.mediaList || !this.mediaList.length) {
-					await this.updateMediaList(null, true);
-				}
-			}
-
-			// True when this call moved the playlist to a different item; the new item must be shown
-			// even if the shared "unchanged" shortcuts below would otherwise skip loading.
-			const playlistItemChanged = this.isPlaylistActive() && this.playlistIndex !== playlistIndexBefore;
-			const sourceType = mediaSourceType();
-			if (sourceType.startsWith("media-entity")) {
-				const mediaEntity = config.image_url.replace(/^media-entity-(image|video):\/\//, "");
-				const entity = this.hass.states[mediaEntity];
-				if (!entity) {
-					logger.error(`Media entity "${mediaEntity}" not available`);
-					this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
-					if (this.isPlaylistActive() && eventType !== "entity_update") {
-						this.skipCurrentPlaylistItem();
+					if (!config.show_images) {
+						return;
 					}
+
+					if (!this.mediaList || !this.mediaList.length) {
+						await this.updateMediaList(null, true);
+					}
+				} else if (!config.show_images) {
 					return;
 				}
 
-				if (mediaEntityState != entity.state) {
-					logger.debug(`Media entity ${mediaEntity} state has changed`);
-				} else if (eventType == "entity_update") {
-					return;
-				} else if (eventType == "start" || eventType == "user_action" || playlistItemChanged) {
-					logger.debug(`Media entity ${mediaEntity} state unchanged, but eventType = ${eventType}`);
-				} else if (config.media_entity_load_unchanged) {
-					logger.debug(`Media entity ${mediaEntity} state unchanged, but media_entity_load_unchanged = true`);
-				} else {
-					this.mediaLoadRetryAt = 0;
+				// True when this call moved the playlist to a different item; the new item must be shown
+				// even if the shared "unchanged" shortcuts below would otherwise skip loading.
+				const playlistItemChanged = this.isPlaylistActive() && this.playlistIndex !== playlistIndexBefore;
+				const sourceType = mediaSourceType();
+				if (sourceType.startsWith("media-entity")) {
+					const mediaEntity = config.image_url.replace(/^media-entity-(image|video):\/\//, "");
+					const entity = this.hass.states[mediaEntity];
+					if (!entity) {
+						logger.error(`Media entity "${mediaEntity}" not available`);
+						this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
+						if (this.isPlaylistActive() && eventType !== "entity_update") {
+							this.skipCurrentPlaylistItem();
+						}
+						return;
+					}
+
+					if (mediaEntityState != entity.state) {
+						logger.debug(`Media entity ${mediaEntity} state has changed`);
+					} else if (eventType == "entity_update") {
+						return;
+					} else if (eventType == "start" || eventType == "user_action" || playlistItemChanged) {
+						logger.debug(`Media entity ${mediaEntity} state unchanged, but eventType = ${eventType}`);
+					} else if (config.media_entity_load_unchanged) {
+						logger.debug(`Media entity ${mediaEntity} state unchanged, but media_entity_load_unchanged = true`);
+					} else {
+						this.mediaLoadRetryAt = 0;
+						this.lastMediaUpdate = Date.now();
+						if (this.isPaused) {
+							this.mediaTimeElapsedBeforePause = 0;
+						}
+						this.restartProgressBarAnimation();
+						return;
+					}
+					mediaEntityState = entity.state;
+				}
+
+				// In a playlist, entity state changes refresh the image without restarting the display
+				// timer; otherwise a frequently updating entity would hold the playlist on its item.
+				const keepDisplayTimer = this.isPlaylistActive() && eventType === "entity_update";
+				if (!keepDisplayTimer) {
 					this.lastMediaUpdate = Date.now();
 					if (this.isPaused) {
 						this.mediaTimeElapsedBeforePause = 0;
 					}
+				}
+				let crossfadeMillis = 0;
+				if (eventType != "start") {
+					if (config.crossfade_time > 0) {
+						crossfadeMillis = Math.round(config.crossfade_time * 1000);
+					}
+					if (eventType == "user_action" && crossfadeMillis > 250) {
+						crossfadeMillis = 250;
+					}
+				}
+
+				const activeElement = this.getActiveMediaElement();
+				if (
+					(sourceType === "iframe" || sourceType === "embed") &&
+					!config.iframe_load_unchanged &&
+					this.getNextMediaURL(false) == activeElement.mediaUrl
+				) {
+					this.mediaLoadRetryAt = 0;
+					this.applyPendingPlaylistStyle();
+					this.updateInfoContainerVisibility(crossfadeMillis);
+					if (activeElement.tagName.toLowerCase() === "iframe") {
+						activeElement.style.pointerEvents = config.iframe_interaction ? "auto" : "none";
+					}
 					this.restartProgressBarAnimation();
 					return;
 				}
-				mediaEntityState = entity.state;
-			}
 
-			// In a playlist, entity state changes refresh the image without restarting the display
-			// timer; otherwise a frequently updating entity would hold the playlist on its item.
-			const keepDisplayTimer = this.isPlaylistActive() && eventType === "entity_update";
-			if (!keepDisplayTimer) {
-				this.lastMediaUpdate = Date.now();
-				if (this.isPaused) {
-					this.mediaTimeElapsedBeforePause = 0;
+				const updateElement = this.getInactiveMediaElement();
+				const element = await this.updateMedia(updateElement);
+				if (!element) {
+					this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
+					if (this.isPlaylistActive()) {
+						// Do not revert to the previous item: that would retry the failing item forever.
+						// Exhaust the current item's cycles so the next retry advances to the next item.
+						this.skipCurrentPlaylistItem();
+					}
+					return;
 				}
-			}
-			let crossfadeMillis = 0;
-			if (eventType != "start") {
-				if (config.crossfade_time > 0) {
-					crossfadeMillis = Math.round(config.crossfade_time * 1000);
-				}
-				if (eventType == "user_action" && crossfadeMillis > 250) {
-					crossfadeMillis = 250;
-				}
-			}
-
-			const activeElement = this.getActiveMediaElement();
-			if (
-				(sourceType === "iframe" || sourceType === "embed") &&
-				!config.iframe_load_unchanged &&
-				this.getNextMediaURL(false) == activeElement.mediaUrl
-			) {
 				this.mediaLoadRetryAt = 0;
-				this.applyPendingPlaylistStyle();
-				this.updateInfoContainerVisibility(crossfadeMillis);
-				if (activeElement.tagName.toLowerCase() === "iframe") {
-					activeElement.style.pointerEvents = config.iframe_interaction ? "auto" : "none";
-				}
-				this.restartProgressBarAnimation();
-				return;
+				this._switchActiveMedia(element, crossfadeMillis, keepDisplayTimer);
+			} finally {
+				this.updatingMedia = false;
 			}
-
-			const updateElement = this.getInactiveMediaElement();
-			const element = await this.updateMedia(updateElement);
-			if (!element) {
-				this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
-				if (this.isPlaylistActive()) {
-					// Do not revert to the previous item: that would retry the failing item forever.
-					// Exhaust the current item's cycles so the next retry advances to the next item.
-					this.skipCurrentPlaylistItem();
-				}
-				return;
-			}
-			this.mediaLoadRetryAt = 0;
-			this._switchActiveMedia(element, crossfadeMillis, keepDisplayTimer);
 		}
 
 		_switchActiveMedia(newElement, crossfadeMillis = null, keepDisplayTimer = false) {
