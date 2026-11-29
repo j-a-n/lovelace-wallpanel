@@ -63,6 +63,8 @@ function harness(playlist, options = {}) {
 	for (const name of [
 		"setDisplayTime",
 		"setDefaultStyle",
+		"closeMoreInfoDialog",
+		"removeAttribute",
 		"updateStyle",
 		"createInfoBoxContent",
 		"setupScreensaver",

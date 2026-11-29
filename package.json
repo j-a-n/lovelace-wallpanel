@@ -29,6 +29,8 @@
 		"test:media-loading": "node --test tests/media-loading.test.cjs",
 		"test:immich": "node --test tests/immich-tag-exclusion.test.cjs",
 		"test:unsplash": "node --test tests/unsplash-media-list-cache.test.cjs",
-		"test:playlist": "node --test tests/playlist.test.cjs"
+		"test:playlist": "node --test tests/playlist.test.cjs",
+		"test:dialogs": "node --test tests/more-info-dialog.test.cjs",
+		"test:interaction": "node --test tests/screensaver-interaction.test.cjs"
 	}
 }

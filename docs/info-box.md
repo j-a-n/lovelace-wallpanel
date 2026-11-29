@@ -9,6 +9,11 @@ wallpanel:
   content_interaction: true
 ```
 
+An open more-info dialog is closed when the screensaver starts so it cannot cover
+the slideshow. With `content_interaction` enabled, you can open and use more-info
+dialogs from the screensaver's cards. Set `close_more_info_dialog_time` to close
+these dialogs automatically after a specified number of seconds.
+
 ## Badges
 For [Badges](https://www.home-assistant.io/dashboards/badges/) you can use the same yaml config,
 as used in the Home Assistant Dashboard configuration (raw config).

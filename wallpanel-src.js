@@ -2250,11 +2250,13 @@ function initWallpanel() {
 					}
 				}, duration);
 			} else {
-				this.infoContainer.style.visibility = "visible";
+				// Inherit the host's visibility so stopped screensavers cannot leave
+				// invisible, clickable cards above the dashboard.
+				this.infoContainer.style.visibility = "inherit";
 				this.infoContainer.style.opacity = "1";
 				this.infoContainer.style.pointerEvents = "none";
 				if (this.fixedInfoContainer) {
-					this.fixedInfoContainer.style.visibility = "visible";
+					this.fixedInfoContainer.style.visibility = "inherit";
 					this.fixedInfoContainer.style.opacity = "1";
 					this.fixedInfoContainer.style.pointerEvents = "none";
 				}
@@ -2766,6 +2768,7 @@ function initWallpanel() {
 		}
 
 		connectedCallback() {
+			this.setAttribute("inert", "");
 			this.style.zIndex = config.z_index;
 			this.style.visibility = "hidden";
 			this.style.opacity = 0;
@@ -3133,13 +3136,34 @@ function initWallpanel() {
 		}
 
 		getMoreInfoDialog() {
-			const moreInfoDialog = elHass.shadowRoot.querySelector("ha-more-info-dialog");
-			if (!moreInfoDialog) {
+			const moreInfoDialog = elHass?.shadowRoot?.querySelector("ha-more-info-dialog");
+			if (!moreInfoDialog?.shadowRoot) {
 				return;
 			}
+			// HA 2026.11 uses an adaptive dialog, with a dialog or bottom sheet
+			// inside its own shadow root. The host can remain mounted after closing.
+			const adaptiveDialog = moreInfoDialog.shadowRoot.querySelector("ha-adaptive-dialog");
+			if (adaptiveDialog) {
+				return adaptiveDialog.open ? adaptiveDialog : undefined;
+			}
 			const dialog = moreInfoDialog.shadowRoot.querySelector("ha-dialog");
-			if (dialog) {
+			if (dialog?.open) {
 				return dialog;
+			}
+		}
+
+		closeMoreInfoDialog() {
+			this.moreInfoDialogOpenedAt = 0;
+			const dialog = this.getMoreInfoDialog();
+			if (!dialog) {
+				return;
+			}
+			const moreInfoDialog = elHass.shadowRoot.querySelector("ha-more-info-dialog");
+			if (typeof moreInfoDialog.closeDialog === "function") {
+				moreInfoDialog.closeDialog();
+			} else if (typeof dialog.close === "function") {
+				// Compatibility with older dialog implementations.
+				dialog.close();
 			}
 		}
 
@@ -3148,6 +3172,10 @@ function initWallpanel() {
 			function showDialog(attempt = 1) {
 				const dialog = wp.getMoreInfoDialog();
 				if (dialog) {
+					// Adaptive dialogs already use the browser's top layer.
+					if (dialog.localName === "ha-adaptive-dialog") {
+						return;
+					}
 					dialog.style.position = "absolute";
 					dialog.style.zIndex = wp.style.zIndex + 1;
 					return;
@@ -5270,6 +5298,11 @@ function initWallpanel() {
 				return;
 			}
 
+			// Modal dialogs live above every z-index and make the dashboard inert.
+			// Only dismiss the existing dialog at startup; cards may open new ones
+			// while the screensaver is running with content_interaction enabled.
+			this.closeMoreInfoDialog();
+
 			const activeElement = this.getActiveMediaElement();
 			if (activeElement == this.imageOne) {
 				this.imageOneContainer.style.opacity = 1;
@@ -5314,6 +5347,7 @@ function initWallpanel() {
 
 			this.createInfoBoxContent();
 
+			this.removeAttribute("inert");
 			this.style.visibility = "visible";
 			this.style.opacity = 1;
 			this.style.pointerEvents = "auto";
@@ -5356,6 +5390,10 @@ function initWallpanel() {
 			this.mediaLoadRetryAt = 0;
 			this.screensaverStartedAt = null;
 			this.screensaverStoppedAt = Date.now();
+
+			// pointer-events: none on the host can be overridden by descendants.
+			// Disable the whole subtree, including controls inside shadow roots.
+			this.setAttribute("inert", "");
 
 			document.documentElement.style.removeProperty("overflow");
 
@@ -5483,7 +5521,7 @@ function initWallpanel() {
 					if (!this.moreInfoDialogOpenedAt) {
 						this.moreInfoDialogOpenedAt = now;
 					} else if (now - this.moreInfoDialogOpenedAt >= config.close_more_info_dialog_time * 1000) {
-						dialog.close();
+						this.closeMoreInfoDialog();
 					}
 				} else {
 					this.moreInfoDialogOpenedAt = 0;
@@ -5929,6 +5967,23 @@ function reconfigure() {
 	}
 }
 
+function isMoreInfoLocationChange(previousLocation, nextLocation) {
+	if (!previousLocation || !nextLocation) {
+		return false;
+	}
+	const previousUrl = new URL(previousLocation);
+	const nextUrl = new URL(nextLocation);
+	let moreInfoChanged = false;
+	for (const parameter of ["more-info-entity-id", "more-info-view"]) {
+		if (previousUrl.searchParams.get(parameter) !== nextUrl.searchParams.get(parameter)) {
+			moreInfoChanged = true;
+		}
+		previousUrl.searchParams.delete(parameter);
+		nextUrl.searchParams.delete(parameter);
+	}
+	return moreInfoChanged && previousUrl.href === nextUrl.href;
+}
+
 function locationChanged() {
 	logger.debug(`Location changed from '${currentLocation}' to '${window.location.href}'`);
 
@@ -5936,13 +5991,17 @@ function locationChanged() {
 		return;
 	}
 
+	// HA syncs more-info dialogs to the URL, including restoring it after a
+	// close. This is dialog state, not navigation away from the screensaver.
+	const moreInfoLocationChange = isMoreInfoLocationChange(currentLocation, window.location.href);
 	currentLocation = window.location.href;
 
 	if (
 		wallpanel &&
 		wallpanel.screensaverRunning &&
 		wallpanel.screensaverRunning() &&
-		config.stop_screensaver_on_location_change
+		config.stop_screensaver_on_location_change &&
+		!moreInfoLocationChange
 	) {
 		if (skipDisableScreensaverOnLocationChanged) {
 			skipDisableScreensaverOnLocationChanged = false;
