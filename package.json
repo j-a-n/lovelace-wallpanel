@@ -28,6 +28,7 @@
 		"test:media": "node --test tests/media-fadeout.test.cjs",
 		"test:media-loading": "node --test tests/media-loading.test.cjs",
 		"test:immich": "node --test tests/immich-tag-exclusion.test.cjs",
-		"test:unsplash": "node --test tests/unsplash-media-list-cache.test.cjs"
+		"test:unsplash": "node --test tests/unsplash-media-list-cache.test.cjs",
+		"test:playlist": "node --test tests/playlist.test.cjs"
 	}
 }

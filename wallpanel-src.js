@@ -1569,6 +1569,7 @@ function initWallpanel() {
 			this.lastImageUrlEntityValue = null;
 			this.blockEventsUntil = 0;
 			this.screensaverStartedAt;
+			this.startingScreensaver = false;
 			this.screensaverSessionId = 0;
 			this.screensaverStoppedAt = new Date();
 			this.infoBoxContentCreatedDate;
@@ -3097,7 +3098,7 @@ function initWallpanel() {
 				(!this.mediaList || !this.mediaList.length || !oldConfigAvailable || !oldConfig.show_images || sourceChange)
 			) {
 				const wp = this;
-				const switchMedia = this.screensaverRunning() && oldConfigAvailable;
+				const switchMedia = this.screensaverRunning() && oldConfigAvailable && !this.startingScreensaver;
 
 				if (sourceChange) {
 					this.clearMediaListRetry();
@@ -4564,7 +4565,7 @@ function initWallpanel() {
 					mediaIndex--;
 				}
 				if (mediaIndex >= this.mediaList.length) {
-					if (config.media_order == "random_path" && updateIndex) {
+					if (config.media_order == "random_path" && mediaSourceType() == "media-source" && updateIndex) {
 						this.selectNextMediaPath();
 					}
 					mediaIndex = 0;
@@ -5253,7 +5254,14 @@ function initWallpanel() {
 			this.currentHeight = this.screensaverContainer.clientHeight;
 
 			this.setDefaultStyle();
-			updateConfig();
+			// The start switch owns the first slide; a reconfigure callback must not
+			// load it first and bypass initialization of the playlist's cycle counter.
+			this.startingScreensaver = true;
+			try {
+				updateConfig();
+			} finally {
+				this.startingScreensaver = false;
+			}
 
 			if (!isActive()) {
 				logger.debug("Wallpanel not active, not starting screensaver");
