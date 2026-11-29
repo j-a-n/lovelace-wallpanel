@@ -26,6 +26,7 @@ You can set the following configuration parameters for every individual Home Ass
 | fade_out_time_browser_mod_popup  | Screensaver fade-out time in seconds when the screensaver is stopped because of an browser mod popup.  | 1.0       |
 | fade_out_time_interaction        | Screensaver fade-out time in seconds when the screensaver is stopped because of user input.            | 0.3       |
 | crossfade_time                   | Crossfade duration in seconds for screensaver images.                                                  | 3.0       |
+| release_inactive_media           | Unload faded-out media to free memory. Set to `false` to try retaining media until buffer reuse if crossfades stutter on a TV browser. Videos and camera playback still stop after fading out; media is always released when the screensaver stops or disconnects. Retaining media can use more memory. | true |
 | display_time                     | Duration in seconds after which the next screensaver image will be shown.                              | 15.0      |
 | keep_screen_on_time              | Time in seconds for how long to prevent screen to dimm or lock (0 = disabled).                         | 0         |
 | black_screen_after_time          | Time in seconds after which the screensaver will show just a black screen (0 = disabled).              | 0         |
@@ -45,6 +46,7 @@ You can set the following configuration parameters for every individual Home Ass
 | show_images                      | Show images if screensaver is active?                                                                  | true      |
 | image_url                        | Fetch screensaver media files from this URL. See [Media Sources](media-sources.md) for details.        | See [Media Sources](media-sources.md) |
 | playlist                         | Ordered list of media sources to sequence through. See [Playlists](media-sources.md#playlists) for details. | []        |
+| media_type                       | Media type for ordinary HTTP URLs: `auto`, `image` or `video`. An explicit type disables image/video fallback. Other media sources use their own type information. | auto |
 | force_load_media_with_fetch      | Enforce media loading through `fetch()` instead of setting the elements `src` attribute.               | false     |
 | image_url_entity                 | An entity of type 'input_text' in which the URL of the current screen saver image is stored. If browser_mod is installed, `${browser_id}` will be replaced with Browser ID (see [Browser Mod](browser-mod.md#placeholder-browser_id)). |        |
 | media_entity_load_unchanged      | Should a new image be fetched from the entity after the display time has expired, even if the entity's state remains unchanged? | true      |
@@ -59,6 +61,8 @@ You can set the following configuration parameters for every individual Home Ass
 | immich_persons                   | Display media only featuring the specified people.                                                     | []        |
 | immich_memories                  | Display only today’s memories.                                                                         | false     |
 | immich_favorites                 | Display only media marked as favorite.                                                                 | false     |
+| immich_taken_after               | Display only media taken after the specified ISO 8601 date/time (e.g. `2013-10-01T00:00:00.000Z`). Invalid date values cause an error when loading media. |           |
+| immich_taken_before              | Display only media taken before the specified ISO 8601 date/time (e.g. `2025-12-31T23:59:59.999Z`). Invalid date values cause an error when loading media. |           |
 | immich_resolution                | The resolution to use for loading media from immich (possible values are: `preview` / `original`).     | preview   |
 | exclude_filenames                | List of regular expressions for excluding files and directories from media sources. See [Media Sources](media-sources.md#exclude-files) for details. | []        |
 | exclude_media_types              | List of media types to exlcude media sources. See [Media Sources](media-sources.md#exclude-files) for details. | []        |
@@ -101,6 +105,7 @@ You can set the following configuration parameters for every individual Home Ass
 | profiles                         | See [Configuration profiles](#profiles) for details.                                                   | {}         |
 | profile                          | Configuration profile to activate. If browser_mod is installed, `${browser_id}` will be replaced with Browser ID (see [Browser Mod](browser-mod.md#placeholder-browser_id)). |            |
 | profile_entity                   | An entity of type 'input_text' used for dynamic activation of profiles. If browser_mod is installed, `${browser_id}` will be replaced with Browser ID (see [Browser Mod](browser-mod.md#placeholder-browser_id)). |            |
+| command_entity                   | An entity of type 'input_text' used to send commands like `next` or `previous` to WallPanel. See [Commands from Home Assistant](configuration.md#commands-from-home-assistant). |            |
 | camera_motion_detection_enabled          | Activate camera based motion detection? Screensaver is stopped when movement is detected See [Camera motion detection](camera-motion-detection.md) for details. | false      |
 | camera_motion_detection_stop_screensaver | Stop screensaver when motion is detected?                                                      | true       |
 | camera_motion_detection_set_entity       | An entity of type 'input_boolean' to update with the motion detection state (on = motion detected, off = no motion detected). | | 
@@ -298,6 +303,54 @@ wallpanel:
 
 A profile can be selected using a URL parameter:
 `http://hass:8123/lovelace/default_view?wp_profile=night`
+
+## Commands from Home Assistant
+With `command_entity`, WallPanel can be controlled from Home Assistant, for example with buttons on a card shown over the screensaver.
+WallPanel watches the state of the `input_text` entity and executes the command when the state changes.
+The state at load time is not executed.
+Restoring the same value after a reconnect or a temporary `unknown` or `unavailable` state does not execute it again.
+
+The state has the format `<command>` or `<command>|<anything>`.
+Add a changing value like a timestamp after the `|`, so that the same command can be sent several times in a row.
+
+| Command        | Description                                                         |
+| -------------- | ------------------------------------------------------------------- |
+| `next`         | Show the next media item, the display time starts again.            |
+| `previous`     | Show the previous media item, the display time starts again.        |
+| `pause`        | Pause the slideshow.                                                |
+| `resume`       | Resume the slideshow.                                               |
+| `toggle_pause` | Pause or resume the slideshow.                                      |
+| `start`        | Start the screensaver.                                              |
+| `stop`         | Stop the screensaver.                                               |
+
+Commands are only executed if WallPanel is active on the device, all commands except `start` only while the screensaver is running.
+Every device with the same `command_entity` executes the command, use a [device profile](configuration.md#profiles) to use different entities per device.
+
+!!! note
+    WallPanel can't subscribe to custom events, as Home Assistant only allows administrators to subscribe to them.
+    This is why an entity is used for the commands.
+
+Example:
+```yaml
+input_text:
+  wallpanel_command:
+    name: WallPanel command
+    max: 255
+
+script:
+  wallpanel_next:
+    sequence:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.wallpanel_command
+        data:
+          value: "next|{{ now().timestamp() }}"
+```
+
+```yaml
+wallpanel:
+  command_entity: input_text.wallpanel_command
+```
 
 ## Enable WallPanel on specific Views
 To enable WallPanel only on specific views, use the `enabled_on_views` configuration option.
