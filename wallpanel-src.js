@@ -3,7 +3,7 @@
  * Released under the GNU General Public License v3.0
  */
 
-const version = "4.69.0";
+const version = "4.69.1";
 const mediaLoadRetryDelay = 1000;
 const mediaListRetryDelay = 3000;
 const mediaListRateLimitRetryDelay = 60000;
@@ -3452,6 +3452,19 @@ function initWallpanel() {
 			this.mediaListRetryAt = 0;
 		}
 
+		isMediaListUpdateDue(now = Date.now()) {
+			if (!this.lastMediaListUpdate || now - this.lastMediaListUpdate >= config.media_list_update_interval * 1000) {
+				return true;
+			}
+			// Memories follow the browser's calendar day, including when restoring a cached playlist item.
+			return (
+				mediaSourceType() === "immich-api" &&
+				config.immich_memories &&
+				!config.immich_persons?.length &&
+				new Date(now).toDateString() !== new Date(this.lastMediaListUpdate).toDateString()
+			);
+		}
+
 		async updateMediaList(callback = null, force = false, retryCount = 0) {
 			if (!config.image_url) return;
 			if (this.updatingMediaListPromise) {
@@ -3462,11 +3475,7 @@ function initWallpanel() {
 				return;
 			}
 			if (this.mediaListRetryAt > Date.now()) return;
-			if (!force) {
-				if (new Date().getTime() - this.lastMediaListUpdate < config.media_list_update_interval * 1000) {
-					return;
-				}
-			}
+			if (!force && !this.isMediaListUpdateDue()) return;
 			this.clearMediaListRetry();
 
 			const wp = this;
@@ -4256,10 +4265,12 @@ function initWallpanel() {
 						const allMemories = await wp._immichFetch(`${apiUrl}/memories?type=on_this_day`, apiKey);
 						logger.debug(`Got immich API response`, allMemories);
 						const now = new Date();
+						// Immich encodes calendar dates as UTC day boundaries. Compare them with the local day.
+						const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
 						const visibleMemories = allMemories.filter((memory) => {
-							const showAt = new Date(memory.showAt);
-							const hideAt = new Date(memory.hideAt);
-							return now >= showAt && now <= hideAt && isMemoryWithinDateBounds(memory);
+							const showDate = new Date(memory.showAt).setUTCHours(0, 0, 0, 0);
+							const hideDate = new Date(memory.hideAt).setUTCHours(0, 0, 0, 0);
+							return today >= showDate && today <= hideDate && isMemoryWithinDateBounds(memory);
 						});
 						logger.debug(`Found ${visibleMemories.length} visible memories`);
 
@@ -5484,7 +5495,7 @@ function initWallpanel() {
 				if (!this.isPaused && !this.updatingMedia && switchMedia) {
 					this.switchActiveMedia("display_time_elapsed");
 				}
-				if (now - this.lastMediaListUpdate >= config.media_list_update_interval * 1000) {
+				if (this.isMediaListUpdateDue(now)) {
 					this.updateMediaList(null, true);
 				}
 				if (this.imageOneContainer.style.visibility != "visible") {
