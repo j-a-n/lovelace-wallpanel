@@ -4079,27 +4079,86 @@ function initWallpanel() {
 				);
 			}
 
+			// Adds a search result to the photos map and returns true if the picture was not in the map yet.
+			// PhotoPrism paginates files, not pictures, so the files of a picture (e.g. the poster
+			// and the movie of a video) can be split over several pages. These files are merged.
+			function addPhoto(photos, photo, folderName) {
+				if (!photo.UID) {
+					return false;
+				}
+				const entry = photos.get(photo.UID);
+				if (!entry) {
+					photos.set(photo.UID, { photo: { ...photo, Files: [...(photo.Files || [])] }, folderName: folderName });
+					return true;
+				}
+				const files = entry.photo.Files;
+				const fileKey = (file) => file.UID || file.Hash;
+				const knownFiles = new Set(files.map(fileKey));
+				for (const file of photo.Files || []) {
+					if (!knownFiles.has(fileKey(file))) {
+						files.push(file);
+						knownFiles.add(fileKey(file));
+					}
+				}
+				return false;
+			}
+
 			async function findPhotos(accessToken, params, folderName, photos, count = null) {
 				let previewToken = null;
-				const addResults = (results, headers) => {
+				const readPreviewToken = (headers) => {
 					// Only readable if the response header is exposed to the browser
 					previewToken = previewToken || headers.get("X-Preview-Token");
-					for (const photo of results) {
-						if (photo.UID && !photos.has(photo.UID)) {
-							photos.set(photo.UID, { photo: photo, folderName: folderName });
-						}
-					}
 				};
 				if (count) {
-					// A random search returns a single file per picture (the video file for videos and live photos)
-					const query = new URLSearchParams({ ...params, order: "random", count: count, offset: 0 });
-					const { data, headers } = await wp._photoprismFetch(`${apiUrl}/photos?${query}`, accessToken);
-					logger.debug("Got PhotoPrism API response (photos, random)", data);
-					if (Array.isArray(data)) {
-						addResults(data, headers);
+					// A random search returns a single file per picture (the video file for videos and live photos).
+					// Excluded pictures are replaced by further random pictures until count pictures are found
+					// or the search returns no new pictures.
+					const maxRounds = 10;
+					const seen = new Set();
+					let usable = 0;
+					for (let round = 0; round < maxRounds && usable < count; round++) {
+						const missing = count - usable;
+						// Request more pictures than missing, based on the share of excluded pictures so far
+						const ratio = round == 0 ? 1 : Math.max(2, seen.size / Math.max(1, usable));
+						const requestCount = Math.min(pageSize, Math.ceil(missing * ratio));
+						const query = new URLSearchParams({ ...params, order: "random", count: requestCount, offset: 0 });
+						const { data, headers } = await wp._photoprismFetch(`${apiUrl}/photos?${query}`, accessToken);
+						logger.debug(`Got PhotoPrism API response (photos, random, round ${round + 1})`, data);
+						if (!Array.isArray(data) || !data.length) {
+							break;
+						}
+						readPreviewToken(headers);
+						let newResults = 0;
+						for (const photo of data) {
+							if (!photo.UID || seen.has(photo.UID)) {
+								continue;
+							}
+							seen.add(photo.UID);
+							newResults++;
+							const exclusionReason = getExclusionReason(photo);
+							if (exclusionReason) {
+								logger.debug(`Media item ${photo.UID}: ${exclusionReason}, fetching a replacement`);
+								continue;
+							}
+							if (addPhoto(photos, photo, folderName)) {
+								usable++;
+								if (usable >= count) {
+									break;
+								}
+							}
+						}
+						if (!newResults) {
+							// All returned pictures are known, there are no more matching pictures
+							break;
+						}
 					}
 				} else {
-					await fetchAllPages("photos", { ...params, order: "newest" }, accessToken, addResults);
+					await fetchAllPages("photos", { ...params, order: "newest" }, accessToken, (results, headers) => {
+						readPreviewToken(headers);
+						for (const photo of results) {
+							addPhoto(photos, photo, folderName);
+						}
+					});
 				}
 				return previewToken;
 			}
@@ -4119,31 +4178,56 @@ function initWallpanel() {
 				return null;
 			}
 
-			function processPhoto(photo, previewToken, folderName) {
-				logger.debug("Processing PhotoPrism photo", photo);
+			function getPhotoFileName(photo) {
+				return (photo.FileName || "").replace(/^.*[\\/]/, "");
+			}
 
-				const videoFile = photo.Type == "video" ? getVideoFile(photo) : null;
-				const mediaType = videoFile ? "video" : "image";
+			// Returns the reason why a picture is excluded by exclude_media_types,
+			// exclude_filenames or exclude_media_orientation, or null if it is not excluded.
+			function getExclusionReason(photo) {
+				const mediaType = photo.Type == "video" && getVideoFile(photo) ? "video" : "image";
 				if (config.exclude_media_types && config.exclude_media_types.includes(mediaType)) {
-					logger.debug(`Media type "${mediaType}" excluded`);
-					return;
+					return `media type "${mediaType}" excluded`;
 				}
 
-				const fileName = (photo.FileName || "").replace(/^.*[\\/]/, "");
+				const fileName = getPhotoFileName(photo);
 				for (const exclude of excludeRegExp) {
 					if (exclude.test(fileName) || (photo.OriginalName && exclude.test(photo.OriginalName))) {
-						logger.debug(`Media item excluded by regex "${exclude}"`);
-						return;
+						return `excluded by regex "${exclude}"`;
 					}
 				}
 
 				if (exclude_media_orientation) {
 					const orientation = getPhotoMediaOrientation(photo);
 					if (orientation === exclude_media_orientation) {
-						logger.debug(`Media item with orientation "${orientation}" excluded`);
-						return;
+						return `orientation "${orientation}" excluded`;
 					}
 				}
+				return null;
+			}
+
+			function countUsablePhotos(photos) {
+				let count = 0;
+				for (const entry of photos.values()) {
+					if (!getExclusionReason(entry.photo)) {
+						count++;
+					}
+				}
+				return count;
+			}
+
+			function processPhoto(photo, previewToken, folderName) {
+				logger.debug("Processing PhotoPrism photo", photo);
+
+				const exclusionReason = getExclusionReason(photo);
+				if (exclusionReason) {
+					logger.debug(`Media item ${photo.UID}: ${exclusionReason}`);
+					return;
+				}
+
+				const videoFile = photo.Type == "video" ? getVideoFile(photo) : null;
+				const mediaType = videoFile ? "video" : "image";
+				const fileName = getPhotoFileName(photo);
 
 				let url;
 				if (videoFile) {
@@ -4338,23 +4422,65 @@ function initWallpanel() {
 
 			const minResults = Math.max(1, Number(config.photoprism_query_min_results) || 1);
 
-			function selectRandomScope(scopes) {
-				// Select one random album or label, preferably not the one selected last time.
-				// Albums and labels with less than photoprism_query_min_results pictures are skipped.
+			// Searches the scopes with the queries of the chain. The first query with at least
+			// photoprism_query_min_results pictures that are not excluded is used.
+			// If no query reaches the minimum, the query with the most usable pictures is used.
+			async function searchQueryChain(accessToken, scopes) {
+				let best = null;
+				for (let i = 0; i < queryChain.length; i++) {
+					const query = queryChain[i];
+					const photos = new Map();
+					const headerTokens = await searchScopes(accessToken, scopes, query, photos);
+					const usable = countUsablePhotos(photos);
+					logger.debug(`Found ${photos.size} PhotoPrism pictures (${usable} not excluded) using query "${query}"`);
+					const result = { photos: photos, headerTokens: headerTokens, queryIndex: i, usable: usable };
+					if (usable >= minResults) {
+						return result;
+					}
+					if (!best || usable >= best.usable) {
+						best = result;
+					}
+				}
+				return best;
+			}
+
+			// Returns the albums and labels for photoprism_album_mode random_single in random order.
+			// Albums and labels with less than photoprism_query_min_results pictures are skipped,
+			// the one selected last time is only used if no other one has usable pictures.
+			function getRandomScopeCandidates(scopes) {
 				let candidates = scopes.filter((scope) => scope.count >= minResults);
 				if (!candidates.length) {
 					candidates = scopes.filter((scope) => scope.count > 0);
 				}
-				if (!candidates.length) {
-					return scopes;
+				const isLast = (scope) => (scope.key == wp.photoprismLastScopeKey ? 1 : 0);
+				return shuffleArray(candidates).sort((a, b) => isLast(a) - isLast(b));
+			}
+
+			// Selects one random album or label with at least photoprism_query_min_results pictures
+			// that are not excluded. As the picture counts of albums and labels don't take
+			// the exclusions into account, further albums or labels are tried if needed.
+			async function searchRandomScope(accessToken, scopes) {
+				const maxScopeAttempts = 5;
+				const candidates = getRandomScopeCandidates(scopes).slice(0, maxScopeAttempts);
+				let best = null;
+				for (const scope of candidates) {
+					const result = await searchQueryChain(accessToken, [scope]);
+					result.scope = scope;
+					logger.debug(`PhotoPrism ${scope.key.split(":")[0]} ${scope.name}: ${result.usable} usable pictures`);
+					if (!best || result.usable > best.usable) {
+						best = result;
+					}
+					if (result.usable >= minResults) {
+						break;
+					}
 				}
-				if (candidates.length > 1) {
-					candidates = candidates.filter((scope) => scope.key != wp.photoprismLastScopeKey);
+				if (best) {
+					wp.photoprismLastScopeKey = best.scope.key;
+					logger.info(
+						`Selected PhotoPrism ${best.scope.key.split(":")[0]}: ${best.scope.name} (${best.scope.count} pictures)`
+					);
 				}
-				const scope = candidates[Math.floor(Math.random() * candidates.length)];
-				wp.photoprismLastScopeKey = scope.key;
-				logger.info(`Selected PhotoPrism ${scope.key.split(":")[0]}: ${scope.name} (${scope.count} pictures)`);
-				return [scope];
+				return best;
 			}
 
 			const status = { scopes: [], selectedScope: null, queryIndex: -1, hits: 0 };
@@ -4410,48 +4536,30 @@ function initWallpanel() {
 
 			try {
 				for (const accessToken of config.photoprism_access_tokens) {
-					let scopes = await getScopes(accessToken);
+					const scopes = await getScopes(accessToken);
 					status.scopes.push(...scopes);
 					if (!scopes.length) {
 						continue;
 					}
+					let result = null;
 					if (
 						config.photoprism_album_mode == "random_single" &&
 						scopes.length > 1 &&
 						queryChain.every((query) => !query) &&
 						scopes.every((scope) => Number.isFinite(scope.count))
 					) {
-						scopes = selectRandomScope(scopes);
-						status.selectedScope = scopes[0];
-					}
-					// The first query of the chain with at least photoprism_query_min_results pictures is used.
-					// If no query reaches the minimum, the query with the most pictures is used.
-					let photos = new Map();
-					let headerTokens = [];
-					let queryIndex = -1;
-					let best = null;
-					for (let i = 0; i < queryChain.length; i++) {
-						const query = queryChain[i];
-						photos = new Map();
-						headerTokens = await searchScopes(accessToken, scopes, query, photos);
-						queryIndex = i;
-						logger.debug(`Found ${photos.size} PhotoPrism pictures using query "${query}"`);
-						if (photos.size >= minResults) {
-							best = null;
-							break;
-						}
-						if (photos.size && (!best || photos.size >= best.photos.size)) {
-							best = { photos: photos, headerTokens: headerTokens, queryIndex: i };
+						result = await searchRandomScope(accessToken, scopes);
+						if (result) {
+							status.selectedScope = result.scope;
 						}
 					}
-					if (best) {
-						photos = best.photos;
-						headerTokens = best.headerTokens;
-						queryIndex = best.queryIndex;
+					if (!result) {
+						result = await searchQueryChain(accessToken, scopes);
 					}
+					const { photos, headerTokens, queryIndex, usable } = result;
 					status.queryIndex = queryIndex;
-					status.hits += photos.size;
-					if (!photos.size) {
+					status.hits += usable;
+					if (!usable) {
 						continue;
 					}
 					const previewToken = headerTokens.find((token) => token) || (await getPreviewToken(accessToken));

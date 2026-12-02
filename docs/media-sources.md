@@ -339,6 +339,8 @@ Album titles are matched exactly (case-insensitive), if several albums have the 
 If neither albums nor labels are configured, the whole library is used.
 `photoprism_favorites` and `photoprism_query` restrict the results further, also in combination with albums and labels.
 Archived and private pictures are not included.
+`exclude_media_types`, `exclude_filenames` and `exclude_media_orientation` also apply,
+with `media_order: random` excluded pictures are replaced by further random pictures.
 If `exclude_media_types` contains `video`, videos are already excluded by PhotoPrism, live photos are shown as images.
 
 With the default `media_order` `random`, PhotoPrism selects random pictures,
@@ -410,6 +412,7 @@ If a reference date is set, the media list is not updated when the day changes.
 
 If `photoprism_query` is a list, the queries are tried in order and the first one that returns
 at least `photoprism_query_min_results` pictures (default: `1`) is used.
+Only pictures that are not excluded by `exclude_media_types`, `exclude_filenames` or `exclude_media_orientation` are counted.
 If no query reaches this number, the query with the most pictures is used.
 Queries with placeholders are also updated when the day changes.
 
@@ -441,6 +444,8 @@ image_info_template: "${Title} - ${TakenAtLocal}"
 With `photoprism_album_mode: random_single`, a single album or label is selected randomly on every media list update
 and `media_list_max_size` random pictures of it are shown.
 The same album is not selected twice in a row, albums and labels with less than `photoprism_query_min_results` pictures are skipped.
+If the selected album has less than `photoprism_query_min_results` pictures that are not excluded
+(e.g. by `exclude_media_orientation`), up to four further random albums are tried.
 Albums with the same title are treated as separate albums.
 The title of the selected album is available as `image.folderName` in the `image_info_template`.
 This option is only used if `photoprism_query` is empty, otherwise all albums and labels are searched.
