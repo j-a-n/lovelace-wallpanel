@@ -8,7 +8,7 @@ Images, videos and websites are supported as media content.
 
 ## Screensaver buttons
 
-Set `screensaver_buttons` in your dashboard's `wallpanel` YAML or in a WallPanel profile. The list replaces the two default edge buttons. With the setting omitted, WallPanel uses invisible buttons sized by `touch_zone_size_previous_image` and `touch_zone_size_next_image`. Set `screensaver_buttons: []` to remove the buttons and keep swipe navigation and the usual background-tap behavior.
+Set `screensaver_buttons` in your dashboard's `wallpanel` YAML or in a WallPanel profile. The list replaces the two default edge buttons. When omitted, the invisible edge buttons each cover 15% of the screen width by default. Set `screensaver_buttons: []` to remove the buttons and keep swipe navigation and the usual background-tap behavior.
 
 ```yaml
 wallpanel:
@@ -83,6 +83,40 @@ wallpanel:
       tap_action:
         action: next-folder
 ```
+
+### Migrate the legacy touch zones
+
+`touch_zone_size_previous_image` and `touch_zone_size_next_image` are deprecated. WallPanel still uses their widths when `screensaver_buttons` is omitted. Explicit use logs a deprecation warning once per page load.
+
+For example, replace these settings:
+
+```yaml
+wallpanel:
+  touch_zone_size_previous_image: 15
+  touch_zone_size_next_image: 15
+```
+
+with these buttons:
+
+```yaml
+wallpanel:
+  screensaver_buttons:
+    - position: { left: 0, top: 0 }
+      size: { width: '15%', height: '100%' }
+      invisible: true
+      tap_action:
+        action: previous-item
+        change_playback_direction: true
+
+    - position: { right: 0, top: 0 }
+      size: { width: '15%', height: '100%' }
+      invisible: true
+      tap_action:
+        action: next-item
+        change_playback_direction: true
+```
+
+Copy each old width as a percentage, for example `20` becomes `'20%'`. Keep `change_playback_direction: true` so playback continues in the direction of the last tap. If a zone was set to `0`, omit its button. Use `screensaver_buttons: []` if both zones were disabled.
 
 ## Screensaver entity
 You can create an input_boolean helper in HA and set `screensaver_entity` to this entity id.

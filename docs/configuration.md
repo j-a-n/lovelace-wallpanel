@@ -88,8 +88,8 @@ You can set the following configuration parameters for every individual Home Ass
 | fetch_address_data               | Fetch address data for EXIF GPS coordinates from nominatim.openstreetmap.org?                          | false      |
 | image_info_template              | Format of image info display (HTML). ${EXIF-tag-name} will be replaced with the corresponding EXIF tag value. The config name was `exif_info_template` before version 4.7. | ${DateTimeOriginal} |
 | screensaver_buttons              | List of [screensaver buttons](screensaver.md#screensaver-buttons). An empty list disables all buttons. | Uses the default touch zones |
-| touch_zone_size_next_image       | Width of the default right-hand navigation button as a percentage of the screen width (0 = disabled). | 15         |
-| touch_zone_size_previous_image   | Width of the default left-hand navigation button as a percentage of the screen width (0 = disabled).  | 15         |
+| touch_zone_size_next_image       | Deprecated. Right edge button width as a percentage of the screen width (0 = disabled). See [migration to screensaver buttons](screensaver.md#migrate-the-legacy-touch-zones). | 15 |
+| touch_zone_size_previous_image   | Deprecated. Left edge button width as a percentage of the screen width (0 = disabled). See [migration to screensaver buttons](screensaver.md#migrate-the-legacy-touch-zones). | 15 |
 | info_animation_duration_x        | Animation duration in seconds for the movement of the info box in x-direction (0 = no animation).      | 0          |
 | info_animation_duration_y        | Animation duration in seconds for the movement of the info box in y-direction (0 = no animation).      | 0          |
 | info_animation_timing_function_x | The CSS timing-function to use for the animation of the info box movement in x-direction.              | ease       |

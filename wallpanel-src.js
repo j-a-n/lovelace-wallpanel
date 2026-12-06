@@ -85,8 +85,8 @@ const defaultConfig = {
 	video_loop: false,
 	video_volume: 0.0,
 	video_play_to_end: false,
-	touch_zone_size_next_image: 15,
-	touch_zone_size_previous_image: 15,
+	touch_zone_size_next_image: undefined,
+	touch_zone_size_previous_image: undefined,
 	screensaver_buttons: null,
 	show_progress_bar: false,
 	show_image_info: false,
@@ -142,6 +142,9 @@ const renamedConfigOptions = {
 	immich_api_key: "immich_api_keys",
 	caclulate_media_size: "calculate_media_size"
 };
+const defaultTouchZoneWidth = 15;
+const deprecatedTouchZoneOptions = ["touch_zone_size_previous_image", "touch_zone_size_next_image"];
+let warnedAboutLegacyTouchZones = false;
 const screensaverButtonLabels = {
 	"previous-item": "Previous item",
 	"next-item": "Next item",
@@ -1167,6 +1170,20 @@ function getConfigEntityConfig() {
 	return value;
 }
 
+function warnAboutLegacyTouchZones() {
+	if (warnedAboutLegacyTouchZones) return;
+	const options = deprecatedTouchZoneOptions.filter((option) => config[option] !== undefined);
+	if (!options.length) return;
+	warnedAboutLegacyTouchZones = true;
+	const migration =
+		config.screensaver_buttons == null
+			? "Use 'screensaver_buttons' to configure the touch zones."
+			: "Remove the deprecated options since 'screensaver_buttons' already takes precedence.";
+	logger.warn(
+		`WallPanel deprecation warning for ${options.join(", ")}. ${migration} https://j-a-n.github.io/lovelace-wallpanel/screensaver/#migrate-the-legacy-touch-zones`
+	);
+}
+
 function updateConfig() {
 	const params = new URLSearchParams(window.location.search);
 
@@ -1187,7 +1204,7 @@ function updateConfig() {
 	for (let [key, value] of params) {
 		if (key.startsWith("wp_")) {
 			key = key.substring(3);
-			// Action definitions come from the dashboard, including when a URL selects a profile.
+			// Keep button action definitions out of URL overrides, including profile overrides.
 			if (key === "screensaver_buttons") continue;
 			if (renamedConfigOptions[key]) {
 				logger.warn(
@@ -1218,7 +1235,7 @@ function updateConfig() {
 					}
 				} else if (typeof defaultValue === "boolean") {
 					paramConfig[key] = ["true", "on", "yes", "1"].includes(String(value));
-				} else if (typeof defaultValue === "number") {
+				} else if (typeof defaultValue === "number" || deprecatedTouchZoneOptions.includes(key)) {
 					const num = Number(value);
 					if (Number.isFinite(num)) {
 						paramConfig[key] = num;
@@ -1328,6 +1345,7 @@ function updateConfig() {
 	logger.logLevelSystem = config.log_level_system;
 	logger.systemTargetLogLevel = config.system_target_log_level;
 
+	warnAboutLegacyTouchZones();
 	logger.debug("Wallpanel config is now:", config);
 
 	if (wallpanel) {
@@ -2637,6 +2655,7 @@ function initWallpanel() {
 					config[key] = val;
 				}
 			}
+			warnAboutLegacyTouchZones();
 			if (config.image_url) {
 				config.image_url = normalizeImageUrl(config.image_url);
 			}
@@ -6039,10 +6058,14 @@ function initWallpanel() {
 			if (buttons == null) {
 				buttons = [];
 				if (!interactiveIframe) {
+					const {
+						touch_zone_size_previous_image: previousWidth = defaultTouchZoneWidth,
+						touch_zone_size_next_image: nextWidth = defaultTouchZoneWidth
+					} = config;
 					// Append the right zone last so it retains priority if the zones overlap.
 					for (const [edge, width, action] of [
-						["left", config.touch_zone_size_previous_image, "previous-item"],
-						["right", config.touch_zone_size_next_image, "next-item"]
+						["left", previousWidth, "previous-item"],
+						["right", nextWidth, "next-item"]
 					]) {
 						if (width > 0) {
 							buttons.push({

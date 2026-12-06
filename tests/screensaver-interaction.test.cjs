@@ -22,9 +22,115 @@ const browserMethods = [
 	methods("isContentInteractionEvent(", "\n\t}\n\n\tif (!customElements")
 ].join("\n");
 const buttonConstants = source.slice(
-	source.indexOf("const screensaverButtonLabels"),
+	source.indexOf("const defaultTouchZoneWidth"),
 	source.indexOf("let dashboardConfig")
 );
+const configure = new Function(
+	"getDashboardWallpanelConfig",
+	"window",
+	"logger",
+	"browserId",
+	"userName",
+	"elHass",
+	`${source.slice(source.indexOf("const defaultConfig"), source.indexOf("let dashboardConfig"))}
+	let config = {}, dashboardConfig = {}, wallpanel, userId, userDisplayname, configEntityValue;
+	const isObject = value => value && typeof value === "object" && !Array.isArray(value);
+	const mediaSourceType = () => "url";
+	${source.slice(source.indexOf("function mergeConfig("), source.indexOf("function getActiveBrowserModPopups("))}
+	return () => {
+		updateConfig();
+		return config;
+	};`
+);
+
+test("the built-in edge buttons and legacy settings in inactive profiles stay silent", () => {
+	const update = configure(
+		() => ({ profiles: { unused: { touch_zone_size_previous_image: 0 } } }),
+		{ location: { search: "" } },
+		{
+			debug() {},
+			warn(message) {
+				assert.fail(message);
+			}
+		}
+	);
+	update();
+});
+
+test("explicit legacy widths still parse as numbers and trigger one migration warning per page", () => {
+	const warnings = [];
+	const update = configure(
+		() => ({ touch_zone_size_previous_image: 15 }),
+		{ location: { search: "?wp_touch_zone_size_next_image=0" } },
+		{
+			debug() {},
+			warn(message) {
+				warnings.push(message);
+			}
+		}
+	);
+	const config = update();
+	assert.equal(config.touch_zone_size_previous_image, 15);
+	assert.equal(config.touch_zone_size_next_image, 0);
+	update();
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /touch_zone_size_previous_image, touch_zone_size_next_image/);
+	assert.match(warnings[0], /Use 'screensaver_buttons'/);
+});
+
+test("the warning points out that an explicit button list takes precedence over a legacy device setting", () => {
+	const warnings = [];
+	const update = configure(
+		() => ({
+			profiles: {
+				"device.kitchen": { touch_zone_size_next_image: 20 },
+				"user.jan": { screensaver_buttons: [] }
+			}
+		}),
+		{ location: { search: "" } },
+		{
+			debug() {},
+			warn(message) {
+				warnings.push(message);
+			}
+		},
+		"kitchen",
+		"Jan"
+	);
+	assert.deepEqual(update().screensaver_buttons, []);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /touch_zone_size_next_image.*Remove the deprecated options/);
+});
+
+test("legacy touch zone warnings reflect settings supplied by config_entity", () => {
+	const warnings = [];
+	const update = configure(
+		() => ({ config_entity: "sensor.wallpanel_config", touch_zone_size_next_image: 15 }),
+		{ location: { search: "?wp_touch_zone_size_next_image=25" } },
+		{
+			debug() {},
+			warn(message) {
+				warnings.push(message);
+			}
+		},
+		undefined,
+		undefined,
+		{
+			hass: {
+				states: {
+					"sensor.wallpanel_config": {
+						attributes: { wallpanel: { touch_zone_size_next_image: 0, screensaver_buttons: [] } }
+					}
+				}
+			}
+		}
+	);
+	const config = update();
+	assert.equal(config.touch_zone_size_next_image, 0);
+	assert.deepEqual(config.screensaver_buttons, []);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /touch_zone_size_next_image.*Remove the deprecated options/);
+});
 
 test(
 	"screensaver buttons and info boxes handle input only while the screensaver is active",
@@ -176,13 +282,14 @@ document.body.append(panel);
   for (const type of ["click", "touchstart", "touchend", "touchcancel", "keydown", "wheel"]) {
     window.addEventListener(type, event => panel.handleInteractionEvent(event), { capture: true, passive: false });
   }
-  Object.assign(config, {
-    stop_screensaver_on_mouse_click: true, stop_screensaver_on_key_down: true,
-    touch_zone_size_previous_image: 0, touch_zone_size_next_image: 20
-  });
+  Object.assign(config, { stop_screensaver_on_mouse_click: true, stop_screensaver_on_key_down: true });
   await panel.startScreensaver();
   panel.updateScreensaverButtons(false);
   const layer = panel.screensaverButtonLayer;
+  check(layer.childElementCount === 2 && Array.from(layer.children).every(button => button.style.width === "15%"),
+    "Omitted legacy options still create two default 15% buttons");
+  Object.assign(config, { touch_zone_size_previous_image: 0, touch_zone_size_next_image: 20 });
+  panel.updateScreensaverButtons(false);
   const switches = [];
   panel.switchActiveMedia = async event => switches.push(event === "next_folder" ? event : panel.mediaListDirection);
   check(layer.childElementCount === 1 && layer.firstElementChild.style.width === "20%", "Legacy widths include zero");
