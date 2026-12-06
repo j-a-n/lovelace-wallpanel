@@ -22,7 +22,7 @@ wallpanel:
         action: previous-item
         change_playback_direction: true
 
-    - position: { right: 12px, bottom: 12px }
+    - position: { right: 12px, bottom: 100px }
       size: { width: 56px, height: 56px }
       icon: mdi:chevron-right
       aria_label: Next photo
@@ -32,9 +32,12 @@ wallpanel:
       tap_action:
         action: next-item
 
-    - position: { right: 80px, bottom: 12px }
+    - position: { left: '50%', bottom: 100px }
+      size: { width: 128px, height: 64px }
       icon: mdi:lightbulb-outline
       label: Dim lights
+      style:
+        transform: 'translate(-50%, 0%)'
       tap_action:
         action: perform-action
         perform_action: light.turn_on
