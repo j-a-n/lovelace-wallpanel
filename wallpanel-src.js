@@ -87,6 +87,7 @@ const defaultConfig = {
 	video_play_to_end: false,
 	touch_zone_size_next_image: 15,
 	touch_zone_size_previous_image: 15,
+	screensaver_buttons: null,
 	show_progress_bar: false,
 	show_image_info: false,
 	fetch_address_data: false,
@@ -141,6 +142,54 @@ const renamedConfigOptions = {
 	immich_api_key: "immich_api_keys",
 	caclulate_media_size: "calculate_media_size"
 };
+const screensaverButtonLabels = {
+	"previous-item": "Previous item",
+	"next-item": "Next item",
+	"toggle-pause": "Pause or resume slideshow",
+	"stop-screensaver": "Exit screensaver",
+	"perform-action": "Perform Home Assistant action"
+};
+const screensaverButtonStyles = `
+	.wallpanel-screensaver-buttons {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		isolation: isolate;
+		pointer-events: none;
+	}
+	.wallpanel-screensaver-button {
+		position: absolute;
+		box-sizing: border-box;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4em;
+		padding: 0.5em;
+		background: rgba(0, 0, 0, 0.55);
+		color: white;
+		border: 0;
+		border-radius: 0.5em;
+		font: inherit;
+		cursor: pointer;
+		pointer-events: auto;
+		touch-action: none;
+	}
+	.wallpanel-screensaver-button[data-invisible] {
+		background: transparent;
+		padding: 0;
+		cursor: inherit;
+	}
+	.wallpanel-screensaver-button:focus-visible {
+		outline: 2px solid white;
+		outline-offset: -3px;
+		box-shadow: inset 0 0 0 4px #000;
+	}
+	#wallpanel-debug-box #download_log {
+		pointer-events: auto;
+	}
+`;
 
 let dashboardConfig = {};
 let config = {};
@@ -1137,6 +1186,8 @@ function updateConfig() {
 	for (let [key, value] of params) {
 		if (key.startsWith("wp_")) {
 			key = key.substring(3);
+			// Action definitions come from the dashboard, including when a URL selects a profile.
+			if (key === "screensaver_buttons") continue;
 			if (renamedConfigOptions[key]) {
 				logger.warn(
 					`The configuration option '${key}' has been renamed to '${renamedConfigOptions[key]}'. Please update your wallpanel configuration accordingly.`
@@ -1149,6 +1200,11 @@ function updateConfig() {
 					value = JSON.parse(value);
 				} catch {
 					// Invalid JSON, just take the string
+				}
+				if (key === "profiles" && isObject(value)) {
+					for (const profile of Object.values(value)) {
+						if (isObject(profile)) delete profile.screensaver_buttons;
+					}
 				}
 				const defaultValue = defaultConfig[key];
 				if (Array.isArray(defaultValue)) {
@@ -1618,8 +1674,7 @@ function initWallpanel() {
 			this.afterFadeoutTimer = null;
 			this.lastClickTime = 0;
 			this.clickCount = 0;
-			this.touchStartX = -1;
-			this.touchStartY = -1;
+			this.touchStart = null;
 			this.currentWidth = 0;
 			this.currentHeight = 0;
 			this.energyCollectionUpdateEnabled = false;
@@ -2027,8 +2082,7 @@ function initWallpanel() {
 
 		updateStyle() {
 			this.screensaverOverlay.style.background = "#00000000";
-			this.debugBox.style.visibility = config.debug ? "visible" : "hidden";
-			this.debugBox.style.pointerEvents = config.debug ? "auto" : "none";
+			this.debugBox.style.visibility = config.debug ? "inherit" : "hidden";
 			//this.screensaverContainer.style.transition = `opacity ${Math.round(config.fade_in_time*1000)}ms ease-in-out`;
 			this.style.transition =
 				config.fade_in_time > 0 ? `opacity ${Math.round(config.fade_in_time * 1000)}ms ease-in-out` : "";
@@ -2036,7 +2090,10 @@ function initWallpanel() {
 				config.crossfade_time > 0 ? `opacity ${Math.round(config.crossfade_time * 1000)}ms ease-in-out` : "";
 			this.imageTwoContainer.style.transition =
 				config.crossfade_time > 0 ? `opacity ${Math.round(config.crossfade_time * 1000)}ms ease-in-out` : "";
-			this.screensaverImageOverlay.style.pointerEvents = config.content_interaction ? "none" : "auto";
+			const interactiveIframe = config.iframe_interaction && mediaSourceType() === "iframe";
+			this.screensaverImageOverlay.style.pointerEvents =
+				config.content_interaction || interactiveIframe ? "none" : "auto";
+			this.updateScreensaverButtons(interactiveIframe);
 
 			const show_info = config.show_image_info && Boolean(config.image_info_template);
 			this.imageOneInfoContainer.style.display = show_info ? "block" : "none";
@@ -2183,6 +2240,7 @@ function initWallpanel() {
 						transform: scale(var(--ken-burns-zoom));
 					}
 				}
+				${screensaverButtonStyles}
 				${classCss}
 				${config.custom_css}
 			`;
@@ -2569,8 +2627,8 @@ function initWallpanel() {
 			}
 			for (const rawKey in item) {
 				const key = renamedConfigOptions[rawKey] || rawKey;
-				// "playlist" is excluded so an item cannot replace the playlist that is being sequenced
-				if (key !== "cycles" && key !== "playlist") {
+				// Keep the sequence and button actions at dashboard or profile scope.
+				if (key !== "cycles" && key !== "playlist" && key !== "screensaver_buttons") {
 					let val = item[rawKey];
 					if (key === "immich_api_keys" && !Array.isArray(val)) {
 						val = [val];
@@ -2906,6 +2964,10 @@ function initWallpanel() {
 			this.pauseIndicator.style.display = "none";
 			this.screensaverContainer.appendChild(this.pauseIndicator);
 
+			this.screensaverButtonLayer = document.createElement("div");
+			this.screensaverButtonLayer.className = "wallpanel-screensaver-buttons";
+			this.screensaverContainer.appendChild(this.screensaverButtonLayer);
+
 			this.infoContainer = document.createElement("div");
 			this.infoContainer.id = "wallpanel-screensaver-info-container";
 
@@ -2949,6 +3011,7 @@ function initWallpanel() {
 			this.screensaverContainer.appendChild(this.screensaverOverlay);
 
 			this.shadowStyle = document.createElement("style");
+			this.shadowStyle.textContent = screensaverButtonStyles;
 
 			const shadow = this.attachShadow({ mode: "open" });
 			shadow.appendChild(this.shadowStyle);
@@ -2956,14 +3019,10 @@ function initWallpanel() {
 			shadow.appendChild(this.debugBox);
 
 			const wp = this;
-			const eventNames = ["click", "touchstart", "touchend", "wheel"];
-			if (config.stop_screensaver_on_key_down) {
-				eventNames.push("keydown");
-			}
-			if (config.stop_screensaver_on_mouse_move) {
-				eventNames.push("mousemove");
-			}
+			const eventNames = ["click", "touchstart", "touchend", "touchcancel", "wheel", "keydown", "mousemove"];
 			const interactionHandler = (event) => {
+				if (event.type === "keydown" && event.key !== "Tab" && !config.stop_screensaver_on_key_down) return;
+				if (event.type === "mousemove" && !config.stop_screensaver_on_mouse_move) return;
 				try {
 					wp.handleInteractionEvent(event);
 				} catch (error) {
@@ -2971,8 +3030,10 @@ function initWallpanel() {
 				}
 			};
 			eventNames.forEach(function (eventName) {
-				window.addEventListener(eventName, interactionHandler, true);
-				wp.windowEventHandlers.push({ eventName, handler: interactionHandler, options: true });
+				// Consuming a swipe on touchend must also cancel its compatibility click.
+				const options = eventName === "touchend" ? { capture: true, passive: false } : true;
+				window.addEventListener(eventName, interactionHandler, options);
+				wp.windowEventHandlers.push({ eventName, handler: interactionHandler, options });
 			});
 
 			const contextMenuHandler = (event) => {
@@ -5634,8 +5695,12 @@ function initWallpanel() {
 		}
 
 		switchMediaDirection(direction) {
+			if (this.updatingMedia) {
+				logger.debug("Already switching media");
+				return;
+			}
 			this.mediaListDirection = direction;
-			this.switchActiveMedia("user_action");
+			return this.switchActiveMedia("user_action");
 		}
 
 		// API for use with Browser Mod.
@@ -5760,28 +5825,33 @@ function initWallpanel() {
 		}
 
 		handleInteractionEvent(evt) {
-			const isClick = ["click", "touchend"].includes(evt.type);
+			const isTouchEnd = evt.type === "touchend";
+			const isClick = evt.type === "click" || isTouchEnd;
+			const isKeyDown = evt.type === "keydown";
 			const now = Date.now();
 			this.idleSince = now;
 
-			let swipe = "";
-			if (evt.type == "touchstart") {
-				if (evt.touches && evt.touches[0]) {
-					this.touchStartX = evt.touches[0].clientX;
-					this.touchStartY = evt.touches[0].clientY;
-				}
+			if (evt.type === "touchstart") {
+				this.touchStart = evt.touches.length === 1 ? evt.touches[0] : null;
 				return;
-			} else if (evt.type == "touchend" && this.touchStartX >= 0 && evt.changedTouches && evt.changedTouches[0]) {
-				const diffX = evt.changedTouches[0].clientX - this.touchStartX;
-				const diffY = evt.changedTouches[0].clientY - this.touchStartY;
-				const swipeThreshold = Math.max(20, window.innerWidth * 0.03);
-				if (diffX >= swipeThreshold && Math.abs(diffX) > Math.abs(diffY)) {
-					swipe = "right";
-				} else if (diffX <= -swipeThreshold && Math.abs(diffX) > Math.abs(diffY)) {
-					swipe = "left";
+			}
+			if (evt.type === "touchcancel") {
+				this.touchStart = null;
+				return;
+			}
+
+			const touch = isTouchEnd ? evt.changedTouches[0] : null;
+			let swipe = "";
+			if (isTouchEnd) {
+				const start = this.touchStart;
+				this.touchStart = null;
+				if (start && touch && touch.identifier === start.identifier) {
+					const diffX = touch.clientX - start.clientX;
+					const diffY = touch.clientY - start.clientY;
+					if (Math.abs(diffX) >= Math.max(20, window.innerWidth * 0.03) && Math.abs(diffX) > Math.abs(diffY)) {
+						swipe = diffX < 0 ? "next-item" : "previous-item";
+					}
 				}
-				this.touchStartX = -1;
-				this.touchStartY = -1;
 			}
 
 			if (!this.screensaverRunning()) {
@@ -5797,29 +5867,24 @@ function initWallpanel() {
 				return;
 			}
 
-			// Screensaver is active
 			if (isClick && hideAllMessages()) {
-				// One or messages where hidden
+				evt.preventDefault();
+				evt.stopImmediatePropagation();
 				this.blockEventsUntil = now + 1000;
 				return;
 			}
 
-			let x = evt.clientX;
-			let y = evt.clientY;
-			if (!x && evt.changedTouches && evt.changedTouches[0]) {
-				x = evt.changedTouches[0].clientX;
-			}
-			if (!y && evt.changedTouches && evt.changedTouches[0]) {
-				y = evt.changedTouches[0].clientY;
-			}
-
-			if (config.debug && x && x < 100 && y && y < 100) {
+			const isKeyboardClick = evt.type === "click" && evt.detail === 0;
+			const x = isKeyboardClick ? undefined : (touch?.clientX ?? evt.clientX);
+			const y = isKeyboardClick ? undefined : (touch?.clientY ?? evt.clientY);
+			if (config.debug && x >= 0 && x < 100 && y >= 0 && y < 100) {
 				// Download link
 				return;
 			}
 
 			const bmp = getActiveBrowserModPopup();
 			if (bmp) {
+				if (isKeyDown || isKeyboardClick) return;
 				const bm_elements = [
 					bmp.shadowRoot.querySelector(".content"),
 					bmp.shadowRoot.querySelector("ha-dialog-header")
@@ -5834,10 +5899,6 @@ function initWallpanel() {
 						}
 					}
 				}
-			}
-
-			if (config.iframe_interaction && mediaSourceType() == "iframe") {
-				return;
 			}
 
 			if (config.content_interaction) {
@@ -5876,55 +5937,57 @@ function initWallpanel() {
 				}
 			}
 
-			let switchMedia = "";
+			const path = evt.composedPath?.() || [];
+			const button =
+				this.screensaverButtonActions && path.find((element) => this.screensaverButtonActions.has(element));
+			if (isKeyDown && evt.key === "Tab" && this.screensaverButtonLayer?.childElementCount) {
+				if (!path.includes(this)) {
+					evt.preventDefault();
+					const layer = this.screensaverButtonLayer;
+					(evt.shiftKey ? layer.lastElementChild : layer.firstElementChild).focus();
+				}
+				return;
+			}
+			if (isKeyDown && (!config.stop_screensaver_on_key_down || (button && ["Enter", " "].includes(evt.key)))) {
+				return;
+			}
+			if (!button && config.iframe_interaction && mediaSourceType() === "iframe") {
+				return;
+			}
+
 			if (swipe) {
-				switchMedia = swipe == "left" ? "forwards" : "backwards";
+				evt.preventDefault();
 				evt.stopImmediatePropagation();
-			} else if (evt instanceof MouseEvent || ("TouchEvent" in window && evt instanceof TouchEvent)) {
-				let right = 0.0;
-				let bottom = 0.0;
+				this.performScreensaverButtonAction({ action: swipe, change_playback_direction: true }, now);
+				return;
+			}
+			if (button && !isKeyDown) {
+				// For taps, native button activation emits click after touchend.
+				if (isTouchEnd) return;
+				if (isClick) evt.preventDefault();
+				evt.stopImmediatePropagation();
+				if (isClick) this.performScreensaverButtonAction(this.screensaverButtonActions.get(button), now);
+				return;
+			}
+
+			if (evt instanceof MouseEvent || isTouchEnd) {
 				const pos = this.screensaverContainer.getBoundingClientRect();
-				if (x) {
-					right = (pos.right - x) / this.screensaverContainer.clientWidth;
-				}
-				if (y) {
-					bottom = (pos.bottom - y) / this.screensaverContainer.clientHeight;
-				}
-				logger.debug("Event position screensaver:", x, y, pos.left, pos.right, pos.top, pos.bottom);
-				if (bottom > 1.0 || bottom < 0.0 || right > 1.0 || right < 0.0) {
-					// Outside the screensaver
+				const right = (pos.right - x) / pos.width;
+				const bottom = (pos.bottom - y) / pos.height;
+				if (bottom > 1 || bottom < 0 || right > 1 || right < 0) {
 					return;
 				}
 
-				if (isClick) {
-					evt.preventDefault();
-				}
+				if (isClick) evt.preventDefault();
 				evt.stopImmediatePropagation();
 
-				if (config.touch_zone_size_next_image > 0 && right <= config.touch_zone_size_next_image / 100) {
-					if (isClick) {
-						switchMedia = "forwards";
-					} else {
-						return;
-					}
-				} else if (
-					config.touch_zone_size_previous_image > 0 &&
-					right >= (100 - config.touch_zone_size_previous_image) / 100
-				) {
-					if (isClick) {
-						switchMedia = "backwards";
-					} else {
-						return;
-					}
-				} else if (right >= 0.4 && right <= 0.6 && bottom <= 0.1) {
-					const now = new Date();
+				if (right >= 0.4 && right <= 0.6 && bottom <= 0.1) {
 					if (isClick && now - this.lastClickTime < 500) {
 						this.clickCount += 1;
 						if (this.clickCount == 3) {
 							logger.purgeMessages();
 							config.debug = !config.debug;
-							this.debugBox.style.visibility = config.debug ? "visible" : "hidden";
-							this.debugBox.style.pointerEvents = config.debug ? "auto" : "none";
+							this.debugBox.style.visibility = config.debug ? "inherit" : "hidden";
 						}
 					} else {
 						this.clickCount = 1;
@@ -5934,24 +5997,139 @@ function initWallpanel() {
 				}
 			}
 
-			if (switchMedia) {
-				if (this.updatingMedia) {
-					logger.debug("Already switching media");
-				} else {
-					logger.debug(`Switching media, direction ${switchMedia}`);
-					if (this.mediaListDirection != switchMedia) {
-						this.switchMediaDirection(switchMedia);
-					} else {
-						this.switchActiveMedia("user_action");
+			if (!isClick || config.stop_screensaver_on_mouse_click) {
+				this.stopScreensaverFromInteraction(now);
+			}
+		}
+
+		stopScreensaverFromInteraction(now) {
+			// Prevent the same input from reaching the dashboard during dismissal.
+			this.blockEventsUntil = now + config.control_reactivation_time * 1000;
+			this.stopScreensaver(config.fade_out_time_interaction);
+		}
+
+		updateScreensaverButtons(interactiveIframe) {
+			let buttons = config.screensaver_buttons;
+			if (buttons == null) {
+				buttons = [];
+				if (!interactiveIframe) {
+					// Append the right zone last so it retains priority if the zones overlap.
+					for (const [edge, width, action] of [
+						["left", config.touch_zone_size_previous_image, "previous-item"],
+						["right", config.touch_zone_size_next_image, "next-item"]
+					]) {
+						if (width > 0) {
+							buttons.push({
+								position: { [edge]: 0, top: 0 },
+								size: { width: `${Math.min(width, 100)}%`, height: "100%" },
+								invisible: true,
+								tap_action: { action, change_playback_direction: true }
+							});
+						}
 					}
 				}
+			}
+
+			const key = JSON.stringify(buttons);
+			if (key === this.screensaverButtonsKey && this.screensaverButtonActions) return;
+			this.screensaverButtonsKey = key;
+			this.screensaverButtonActions = new Map();
+			this.screensaverButtonLayer.textContent = "";
+			if (!Array.isArray(buttons)) {
+				logger.warn("screensaver_buttons must be a list");
 				return;
 			}
 
-			if (!isClick || config.stop_screensaver_on_mouse_click) {
-				// Prevent interaction with the dashboards after screensaver was stopped
-				this.blockEventsUntil = now + config.control_reactivation_time * 1000;
-				this.stopScreensaver(config.fade_out_time_interaction);
+			const fragment = document.createDocumentFragment();
+			for (const [index, settings] of buttons.entries()) {
+				const action = settings?.tap_action;
+				const name = action?.action;
+				if (!Object.prototype.hasOwnProperty.call(screensaverButtonLabels, name)) {
+					logger.warn(`screensaver_buttons[${index}] has an unknown or missing tap action`);
+					continue;
+				}
+				if (
+					name === "perform-action" &&
+					(typeof action.perform_action !== "string" ||
+						!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(action.perform_action) ||
+						(action.target != null && !isObject(action.target)) ||
+						(action.data != null && !isObject(action.data)))
+				) {
+					logger.warn(`screensaver_buttons[${index}] needs a domain.action and optional target and data mappings`);
+					continue;
+				}
+
+				const button = document.createElement("button");
+				button.type = "button";
+				button.className = "wallpanel-screensaver-button";
+				const fallbackLabel = name === "perform-action" ? action.perform_action : screensaverButtonLabels[name];
+				const label = typeof settings.label === "string" ? settings.label.trim() : "";
+				const ariaLabel = typeof settings.aria_label === "string" ? settings.aria_label.trim() : "";
+				button.setAttribute("aria-label", ariaLabel || label || fallbackLabel);
+				if (settings.invisible === true) {
+					button.setAttribute("data-invisible", "");
+				} else {
+					const icon = typeof settings.icon === "string" ? settings.icon.trim() : "";
+					if (icon) {
+						const iconElement = document.createElement("ha-icon");
+						iconElement.setAttribute("icon", icon);
+						iconElement.setAttribute("aria-hidden", "true");
+						button.appendChild(iconElement);
+					}
+					if (label || !icon) button.appendChild(document.createTextNode(label || fallbackLabel));
+					if (isObject(settings.style)) {
+						for (const [property, value] of Object.entries(settings.style)) {
+							if (typeof value === "string" || typeof value === "number") {
+								button.style.setProperty(property, value);
+							}
+						}
+					}
+				}
+				for (const [property, value] of Object.entries({
+					top: settings.position?.top ?? (settings.position?.bottom == null ? 0 : null),
+					right: settings.position?.right,
+					bottom: settings.position?.bottom,
+					left: settings.position?.left ?? (settings.position?.right == null ? 0 : null),
+					width: settings.size?.width ?? "auto",
+					height: settings.size?.height ?? "auto"
+				})) {
+					if (typeof value === "string" || typeof value === "number") {
+						button.style.setProperty(property, typeof value === "number" ? `${value}px` : value);
+					}
+				}
+				this.screensaverButtonActions.set(button, action);
+				fragment.appendChild(button);
+			}
+			this.screensaverButtonLayer.appendChild(fragment);
+		}
+
+		async performScreensaverButtonAction(action, now) {
+			try {
+				switch (action.action) {
+					case "previous-item":
+					case "next-item":
+						if (action.change_playback_direction === true) {
+							await this.switchMediaDirection(action.action === "next-item" ? "forwards" : "backwards");
+						} else if (action.action === "next-item") {
+							await this.nextImage();
+						} else {
+							await this.previousImage();
+						}
+						break;
+					case "toggle-pause":
+						this.togglePlayPause();
+						break;
+					case "stop-screensaver":
+						this.stopScreensaverFromInteraction(now);
+						break;
+					case "perform-action": {
+						const [domain, service] = action.perform_action.split(".");
+						await this.__hass.callService(domain, service, action.data ?? undefined, action.target ?? undefined);
+						break;
+					}
+				}
+			} catch (error) {
+				logger.error(`Screensaver action "${action.action}" failed:`, error);
 			}
 		}
 	}

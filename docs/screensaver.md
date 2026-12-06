@@ -3,9 +3,68 @@ WallPanel offers a screensaver that presents a media slideshow.
 Images, videos and websites are supported as media content.
 
 !!! tip
-    Clicking on the far right side of the screen while the screensaver is active will display the next media item.
-    Clicking on the left side will show the previous media item and reverse the playback order.
-    You can also use a swipe gesture to switch between media items.
+    By default, tapping the right or left edge shows the next or previous item and continues playback in that direction.
+    You can also swipe left for the next item or right for the previous item.
+
+## Screensaver buttons
+
+Set `screensaver_buttons` in your dashboard's `wallpanel` YAML or in a WallPanel profile. The list replaces the two default edge buttons. With the setting omitted, WallPanel uses invisible buttons sized by `touch_zone_size_previous_image` and `touch_zone_size_next_image`. Set `screensaver_buttons: []` to remove the buttons and keep swipe navigation and the usual background-tap behavior.
+
+```yaml
+wallpanel:
+  stop_screensaver_on_mouse_move: false
+  screensaver_buttons:
+    - position: { left: 0, top: 0 }
+      size: { width: '15%', height: '100%' }
+      invisible: true
+      aria_label: Previous photo
+      tap_action:
+        action: previous-item
+        change_playback_direction: true
+
+    - position: { right: 12px, bottom: 12px }
+      size: { width: 56px, height: 56px }
+      icon: mdi:chevron-right
+      aria_label: Next photo
+      style:
+        background: 'rgba(0, 0, 0, 0.45)'
+        border-radius: 50%
+      tap_action:
+        action: next-item
+
+    - position: { right: 80px, bottom: 12px }
+      icon: mdi:lightbulb-outline
+      label: Dim lights
+      tap_action:
+        action: perform-action
+        perform_action: light.turn_on
+        target:
+          entity_id: light.living_room
+        data:
+          brightness_pct: 25
+```
+
+| Option | Description |
+| --- | --- |
+| `position` | `top`, `right`, `bottom`, and `left` offsets from the screensaver edges. The default corner is top left. |
+| `size` | `width` and `height`. Buttons size to their contents by default. Give an invisible button both dimensions to define its touch area. |
+| `icon` | A Home Assistant icon such as `mdi:chevron-right`. |
+| `label` | Visible button text. |
+| `aria_label` | Accessible name for an icon-only or invisible button. Defaults to the label or the action name. |
+| `style` | CSS properties for the button's appearance, such as `background`, `color`, `font-size`, and `border-radius`. |
+| `invisible` | Hides the button's appearance and contents while keeping it active. Keyboard focus shows an outline. |
+| `tap_action` | Required action to run on click, tap, Enter, or Space. |
+
+Use numbers for pixels or CSS strings such as `'15%'`, `56px`, or `2rem` in `position` and `size`. Later buttons sit above earlier ones by default. Interactive cards and dialogs take precedence over buttons. The default edge buttons are hidden for interactive iframes. Custom buttons can cover specific parts of an iframe.
+
+| `tap_action.action` | Behavior |
+| --- | --- |
+| `previous-item` / `next-item` | Show the previous or next media item. Add `change_playback_direction: true` to continue playback in that direction, as the default edge buttons do. |
+| `toggle-pause` | Pause or resume the slideshow. |
+| `stop-screensaver` | Return to the dashboard. |
+| `perform-action` | Run a Home Assistant action using `perform_action` and optional `target` and `data` mappings. Use a Home Assistant script for multiple steps. |
+
+For mouse use, set `stop_screensaver_on_mouse_move: false` so you can move the pointer to a button without dismissing the screensaver.
 
 ## Screensaver entity
 You can create an input_boolean helper in HA and set `screensaver_entity` to this entity id.
