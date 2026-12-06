@@ -34,6 +34,7 @@ const makePanel = new Function(
 		${slice("\t\tgetNextMediaURL(", "\t\tasync updateMediaFromMediaSource(")}
 		${slice("\t\tasync switchActiveMedia(", "\t\t_switchActiveMedia(")}
 		${slice("\t\tasync startScreensaver(", "\t\tscreensaverRunning(")}
+		${slice("\t\tasync performScreensaverButtonAction(", "\n\t}\n\n\tif (!customElements")}
 	})();
 	return panel;`
 );
@@ -81,8 +82,7 @@ function harness(playlist, options = {}) {
 		await Promise.resolve();
 		panel.mediaList = ["https://immich.test/1.jpg", "https://immich.test/2.jpg"];
 	};
-	panel.updateMedia = async () => {
-		const mediaUrl = panel.getNextMediaURL();
+	panel.updateMedia = async (_, mediaUrl = panel.getNextMediaURL()) => {
 		return mediaUrl ? { mediaUrl } : null;
 	};
 	panel._switchActiveMedia = (element) => {
@@ -158,4 +158,89 @@ test("random_path still advances between local media folders", () => {
 	assert.equal(panel.getNextMediaURL(), `${second}/1.jpg`);
 	assert.equal(panel.currentMediaPath, second);
 	assert.equal(panel.getNextMediaURL(), `${first}/1.jpg`);
+});
+
+test("the next-folder button starts the next queued folder without advancing the playlist", async () => {
+	const root = "media-source://media_source/photos";
+	const first = `${root}/first`;
+	const second = `${root}/second`;
+	const third = `${root}/third`;
+	const { panel } = harness([{ image_url: root }, { image_url: "https://example.test/next.jpg" }], {
+		image_url: root,
+		media_order: "random_path"
+	});
+	panel.updateRandomPathMediaLists([
+		{ path: first, medias: [`${first}/1.jpg`, `${first}/2.jpg`] },
+		{ path: second, medias: [`${second}/2.jpg`, `${second}/1.jpg`] },
+		{ path: third, medias: [`${third}/1.jpg`] }
+	]);
+	panel.getNextMediaURL();
+	panel.playlistCycle = 1;
+	panel.mediaListDirection = "backwards";
+	panel.isPaused = true;
+
+	await panel.performScreensaverButtonAction({ action: "next-folder" });
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		[`${second}/1.jpg`]
+	);
+	assert.equal(panel.mediaIndex, 0);
+	assert.equal(panel.playlistIndex, 0);
+	assert.equal(panel.playlistCycle, 1);
+	assert.equal(panel.mediaListDirection, "backwards");
+	assert.equal(panel.isPaused, true);
+
+	await panel.performScreensaverButtonAction({ action: "next-folder" });
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		[`${second}/1.jpg`, `${third}/1.jpg`]
+	);
+	assert.equal(panel.currentMediaPath, third);
+});
+
+test("the next-folder button leaves playback alone with one eligible folder or a different media order", async () => {
+	const root = "media-source://media_source/photos";
+	const { panel, config } = harness([], { image_url: root, media_order: "random_path" });
+	panel.updateRandomPathMediaLists([{ path: root, medias: [`${root}/1.jpg`, `${root}/2.jpg`] }]);
+	panel.getNextMediaURL();
+	panel.getNextMediaURL();
+	await panel.performScreensaverButtonAction({ action: "next-folder" });
+	assert.equal(panel.mediaIndex, 1);
+
+	const other = `${root}/other`;
+	panel.updateRandomPathMediaLists([
+		{ path: root, medias: [`${root}/1.jpg`, `${root}/2.jpg`] },
+		{ path: other, medias: [`${other}/1.jpg`] }
+	]);
+	config.media_order = "sorted";
+	await panel.performScreensaverButtonAction({ action: "next-folder" });
+	assert.equal(panel.currentMediaPath, root);
+	assert.equal(panel.mediaIndex, 1);
+	assert.deepEqual(panel.shown, []);
+});
+
+test("the next-folder button waits for a media list refresh before selecting the next folder", async () => {
+	const root = "media-source://media_source/photos";
+	const second = `${root}/second`;
+	const third = `${root}/third`;
+	const firstFolder = { path: root, medias: [`${root}/1.jpg`] };
+	const { panel } = harness([], { image_url: root, media_order: "random_path" });
+	panel.updateRandomPathMediaLists([firstFolder, { path: second, medias: [`${second}/1.jpg`] }]);
+	let finishRefresh;
+	panel.updateMediaListFromMediaSource = () =>
+		new Promise((resolve) => {
+			finishRefresh = () => {
+				panel.updateRandomPathMediaLists([firstFolder, { path: third, medias: [`${third}/1.jpg`] }]);
+				resolve();
+			};
+		});
+	const refresh = panel.updateMediaList(null, true);
+	const switchFolder = panel.performScreensaverButtonAction({ action: "next-folder" });
+	assert.deepEqual(panel.shown, []);
+	finishRefresh();
+	await Promise.all([refresh, switchFolder]);
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		[`${third}/1.jpg`]
+	);
 });

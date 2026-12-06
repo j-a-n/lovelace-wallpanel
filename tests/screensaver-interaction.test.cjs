@@ -184,7 +184,7 @@ document.body.append(panel);
   panel.updateScreensaverButtons(false);
   const layer = panel.screensaverButtonLayer;
   const switches = [];
-  panel.switchActiveMedia = async () => switches.push(panel.mediaListDirection);
+  panel.switchActiveMedia = async event => switches.push(event === "next_folder" ? event : panel.mediaListDirection);
   check(layer.childElementCount === 1 && layer.firstElementChild.style.width === "20%", "Legacy widths include zero");
   panel.updateScreensaverButtons(true);
   check(layer.childElementCount === 0, "Default zones leave interactive iframes unblocked");
@@ -258,8 +258,18 @@ document.body.append(panel);
   stopButton.click();
   check(actions.length === 1 && dashboardClicks === 6, "Stopped buttons do not leak clicks to the dashboard");
 
-  config.screensaver_buttons = [];
   await panel.startScreensaver();
+  config.screensaver_buttons = [
+    { position: { left: 0, bottom: 0 }, size: { width: "100%", height: "10%" }, invisible: true,
+      tap_action: { action: "next-folder" } }
+  ];
+  panel.updateScreensaverButtons(false);
+  const folderButton = layer.firstElementChild;
+  check(folderButton === targetAt(innerWidth / 2, innerHeight - 5), "The bottom touch zone is hit-testable");
+  pressAt(innerWidth / 2, innerHeight - 5);
+  check(switches.at(-1) === "next_folder", "Tapping the invisible button requests a folder change");
+
+  config.screensaver_buttons = [];
   panel.updateScreensaverButtons(false);
   check(layer.childElementCount === 0, "An empty list disables all buttons");
   const background = targetAt(innerWidth / 2, 40);

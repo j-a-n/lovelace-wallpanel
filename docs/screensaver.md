@@ -63,11 +63,26 @@ Use numbers for pixels or CSS strings such as `'15%'`, `56px`, or `2rem` in `pos
 | `tap_action.action` | Behavior |
 | --- | --- |
 | `previous-item` / `next-item` | Show the previous or next media item. Add `change_playback_direction: true` to continue playback in that direction, as the default edge buttons do. |
+| `next-folder` | With [`media_order: random_path`](media-sources.md#random-path-order), skip to the first item in the next folder in the shuffled order. The action has no effect when only one folder contains eligible media. |
 | `toggle-pause` | Pause or resume the slideshow. |
 | `stop-screensaver` | Return to the dashboard. |
 | `perform-action` | Run a Home Assistant action using `perform_action` and optional `target` and `data` mappings. Use a Home Assistant script for multiple steps. |
 
 For mouse use, set `stop_screensaver_on_mouse_move: false` so you can move the pointer to a button without dismissing the screensaver.
+
+For an invisible next-folder button across the bottom of the screen, add this button to your list:
+
+```yaml
+wallpanel:
+  media_order: random_path
+  screensaver_buttons:
+    - position: { left: 0, bottom: 0 }
+      size: { width: '100%', height: '10%' }
+      invisible: true
+      aria_label: Next folder
+      tap_action:
+        action: next-folder
+```
 
 ## Screensaver entity
 You can create an input_boolean helper in HA and set `screensaver_entity` to this entity id.

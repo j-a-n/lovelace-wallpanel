@@ -145,6 +145,7 @@ const renamedConfigOptions = {
 const screensaverButtonLabels = {
 	"previous-item": "Previous item",
 	"next-item": "Next item",
+	"next-folder": "Next folder",
 	"toggle-pause": "Pause or resume slideshow",
 	"stop-screensaver": "Exit screensaver",
 	"perform-action": "Perform Home Assistant action"
@@ -4864,7 +4865,7 @@ function initWallpanel() {
 			return await this.updateMediaFromUrl(element, element.mediaUrl, mediaType);
 		}
 
-		async updateMedia(element) {
+		async updateMedia(element, mediaUrl) {
 			if (!config.show_images) {
 				return;
 			}
@@ -4895,7 +4896,7 @@ function initWallpanel() {
 						}
 					}
 				}
-				element.mediaUrl = this.getNextMediaURL();
+				element.mediaUrl = mediaUrl ?? this.getNextMediaURL();
 				if (!element.mediaUrl) {
 					return;
 				}
@@ -5117,6 +5118,26 @@ function initWallpanel() {
 		}
 
 		async switchActiveMedia(eventType) {
+			const nextFolder = eventType === "next_folder";
+			if (nextFolder) {
+				if (config.media_order !== "random_path" || mediaSourceType() !== "media-source") return;
+				if (this.updatingMediaListPromise) {
+					const sessionId = this.screensaverSessionId;
+					const imageUrl = config.image_url;
+					const playlistIndex = this.playlistIndex;
+					await this.updatingMediaListPromise;
+					if (
+						this.screensaverSessionId !== sessionId ||
+						this.playlistIndex !== playlistIndex ||
+						config.image_url !== imageUrl ||
+						config.media_order !== "random_path" ||
+						mediaSourceType() !== "media-source"
+					) {
+						return;
+					}
+				}
+				if (!this.screensaverRunning() || this.mediaPathLists.length < 2) return;
+			}
 			if (this.updatingMedia) {
 				logger.debug("Already switching media");
 				return;
@@ -5130,7 +5151,7 @@ function initWallpanel() {
 					this.afterFadeoutTimer = null;
 				}
 
-				if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start") {
+				if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start" && !nextFolder) {
 					// A list refresh for the current item is in flight; advancing now would let its
 					// result overwrite the next item's media list. Timed switches retry on the next tick;
 					// a manual next/previous is queued and replayed once the refresh completes.
@@ -5144,7 +5165,12 @@ function initWallpanel() {
 				}
 
 				const playlistIndexBefore = this.playlistIndex;
-				if (this.isPlaylistActive()) {
+				let mediaUrl;
+				if (nextFolder) {
+					if (!this.selectNextMediaPath()) return;
+					this.mediaIndex = 0;
+					mediaUrl = this.mediaList[0];
+				} else if (this.isPlaylistActive()) {
 					if (eventType === "start") {
 						this.skipPlaylistItem = false;
 						this.applyPlaylistItem(this.playlistIndex, Boolean(this.mediaList && this.mediaList.length > 0));
@@ -5239,7 +5265,7 @@ function initWallpanel() {
 					if (config.crossfade_time > 0) {
 						crossfadeMillis = Math.round(config.crossfade_time * 1000);
 					}
-					if (eventType == "user_action" && crossfadeMillis > 250) {
+					if ((eventType == "user_action" || nextFolder) && crossfadeMillis > 250) {
 						crossfadeMillis = 250;
 					}
 				}
@@ -5262,7 +5288,7 @@ function initWallpanel() {
 
 				const screensaverSessionId = this.screensaverSessionId;
 				const updateElement = this.getInactiveMediaElement();
-				const element = await this.updateMedia(updateElement);
+				const element = await this.updateMedia(updateElement, mediaUrl);
 				if (!this.screensaverRunning() || this.screensaverSessionId !== screensaverSessionId) {
 					if (element) {
 						this.releaseMediaElement(element);
@@ -6115,6 +6141,9 @@ function initWallpanel() {
 						} else {
 							await this.previousImage();
 						}
+						break;
+					case "next-folder":
+						await this.switchActiveMedia("next_folder");
 						break;
 					case "toggle-pause":
 						this.togglePlayPause();
