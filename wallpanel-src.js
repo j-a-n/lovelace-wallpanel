@@ -2802,7 +2802,12 @@ function initWallpanel() {
 				if (src.startsWith("blob:")) {
 					URL.revokeObjectURL(src);
 				}
-				mediaElement.removeAttribute("src");
+				if (tagName === "iframe" && mediaElement.contentWindow) {
+					// Removing src would navigate the iframe and add a session history entry.
+					mediaElement.contentWindow.location.replace("about:blank");
+				} else {
+					mediaElement.removeAttribute("src");
+				}
 				if (tagName === "video" && typeof mediaElement.load === "function") {
 					mediaElement.load();
 				}
