@@ -3,7 +3,7 @@
  * Released under the GNU General Public License v3.0
  */
 
-const version = "4.70.0";
+const version = "4.70.1";
 const mediaLoadRetryDelay = 1000;
 const mediaListRetryDelay = 3000;
 const mediaListRateLimitRetryDelay = 60000;
@@ -3894,7 +3894,7 @@ function initWallpanel() {
 				};
 				if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout !== "undefined") {
 					logger.debug("Using AbortSignal");
-					options.signal = AbortSignal.timeout(config.immich_api_request_timeout * 1000);
+					options.signal = AbortSignal.timeout(10000); // 10 seconds timeout
 				}
 
 				const response = await fetch(requestUrl, options);
@@ -3951,7 +3951,7 @@ function initWallpanel() {
 			mergedOptions.headers = { ...defaultOptions.headers, ...options.headers };
 			if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout !== "undefined") {
 				logger.debug("Using AbortSignal");
-				mergedOptions.signal = AbortSignal.timeout(10000); // 10 seconds timeout
+				mergedOptions.signal = AbortSignal.timeout(config.immich_api_request_timeout * 1000);
 			}
 
 			logger.debug(`Immich API request: ${url}`);
