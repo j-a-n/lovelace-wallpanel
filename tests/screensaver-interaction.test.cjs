@@ -383,6 +383,17 @@ document.body.append(panel);
   touch(background, "touchstart", innerWidth / 2, 40);
   touch(background, "touchend", innerWidth / 2 + 50, 40);
   check(switches.at(-1) === "backwards", "Disabling buttons leaves swipe navigation available");
+  // Simulate a browser changing a previously delivered Touch object's coordinates (#619).
+  for (const [offset, direction] of [[-50, "forwards"], [50, "backwards"]]) {
+    const point = { identifier: 1, clientX: innerWidth / 2, clientY: 40 };
+    panel.handleInteractionEvent({ type: "touchstart", touches: [point] });
+    point.clientX += offset;
+    const previousCount = switches.length;
+    check(touch(background, "touchend", point.clientX, point.clientY).defaultPrevented,
+      "A swipe suppresses its compatibility click even if the start touch changes");
+    check(switches.length === previousCount + 1 && switches.at(-1) === direction && panel.screensaverRunning(),
+      "A swipe uses the original coordinates and keeps the screensaver running");
+  }
   pressAt(innerWidth / 2, innerHeight - 5);
   pressAt(innerWidth / 2, innerHeight - 5);
   pressAt(innerWidth / 2, innerHeight - 5);

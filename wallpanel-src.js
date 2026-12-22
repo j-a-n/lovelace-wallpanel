@@ -5882,7 +5882,11 @@ function initWallpanel() {
 			this.idleSince = now;
 
 			if (evt.type === "touchstart") {
-				this.touchStart = evt.touches.length === 1 ? evt.touches[0] : null;
+				const touch = evt.touches[0];
+				this.touchStart =
+					evt.touches.length === 1
+						? { identifier: touch.identifier, clientX: touch.clientX, clientY: touch.clientY }
+						: null;
 				return;
 			}
 			if (evt.type === "touchcancel") {
