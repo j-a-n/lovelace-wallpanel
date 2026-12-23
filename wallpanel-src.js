@@ -408,6 +408,7 @@ function saveUnsplashMediaList(source, entries) {
 // fall back to alert(), which blocks rendering until somebody clicks OK; on an
 // unattended wall panel nobody is there to.
 let messageContainer = null;
+const closingMessages = new WeakSet();
 let messageStyle = null;
 const queuedMessages = [];
 
@@ -493,14 +494,46 @@ function showMessage(type, title, text, timeout = 5000) {
 	message.addEventListener("click", () => hideMessage(message));
 
 	container.appendChild(message);
-	requestAnimationFrame(() => message.classList.add("show"));
+	requestAnimationFrame(() => {
+		if (!closingMessages.has(message)) {
+			message.classList.add("show");
+		}
+	});
 
 	setTimeout(() => hideMessage(message), timeout);
 }
 
 function hideMessage(message) {
+	if (!message.isConnected || closingMessages.has(message)) {
+		return;
+	}
+	closingMessages.add(message);
 	message.classList.remove("show");
-	message.addEventListener("transitionend", () => message.remove());
+
+	const { transitionProperty, transitionDuration, transitionDelay } = getComputedStyle(message);
+	const timeInMilliseconds = (time) => parseFloat(time) * (time.trim().endsWith("ms") ? 1 : 1000);
+	const durations = transitionDuration.split(",").map(timeInMilliseconds);
+	const delays = transitionDelay.split(",").map(timeInMilliseconds);
+	const longestTransition = Math.max(
+		0,
+		...transitionProperty.split(",").map((property, i) => {
+			return property.trim() === "none" ? 0 : durations[i % durations.length] + delays[i % delays.length];
+		})
+	);
+	const finish = () => {
+		clearTimeout(fallback);
+		message.removeEventListener("transitionend", onTransitionEnd);
+		message.remove();
+	};
+	const onTransitionEnd = (event) => {
+		if (event.target === message && event.propertyName === "opacity") {
+			finish();
+		}
+	};
+
+	// Give transitionend a frame to arrive; hiding an ancestor can prevent it altogether.
+	const fallback = setTimeout(finish, longestTransition > 0 ? longestTransition + 50 : 0);
+	message.addEventListener("transitionend", onTransitionEnd);
 }
 
 function hideAllMessages() {
