@@ -1,5 +1,5 @@
 {
-	"browserslist": "> 0.25%, Chrome >= 80",
+	"browserslist": "> 0.25%, Chrome >= 74",
 	"devDependencies": {
 		"@babel/cli": "^7.27.2",
 		"@babel/core": "^7.27.7",
