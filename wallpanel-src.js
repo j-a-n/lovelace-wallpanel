@@ -2831,6 +2831,7 @@ function initWallpanel() {
 					mediaList: this.mediaList ? [...this.mediaList] : [],
 					mediaIndex: this.mediaIndex,
 					lastMediaListUpdate: this.lastMediaListUpdate,
+					photoprismMediaListDate: this.photoprismMediaListDate,
 					mediaPathLists: this.mediaPathLists
 						? this.mediaPathLists.map((entry) => ({ ...entry, medias: [...entry.medias] }))
 						: [],
@@ -2877,6 +2878,7 @@ function initWallpanel() {
 				this.mediaList = savedState.mediaList;
 				this.mediaIndex = savedState.mediaIndex !== undefined ? savedState.mediaIndex : -1;
 				this.lastMediaListUpdate = savedState.lastMediaListUpdate || 0;
+				this.photoprismMediaListDate = savedState.photoprismMediaListDate || null;
 				this.mediaPathLists = savedState.mediaPathLists || [];
 				this.mediaPathQueue = savedState.mediaPathQueue || [];
 				this.currentMediaPath = savedState.currentMediaPath || null;
@@ -2885,6 +2887,7 @@ function initWallpanel() {
 				this.mediaList = [];
 				this.mediaIndex = -1;
 				this.lastMediaListUpdate = 0;
+				this.photoprismMediaListDate = null;
 				this.resetMediaPathLists();
 				this.mediaListRetryAt = savedState ? savedState.mediaListRetryAt || 0 : 0;
 			}
@@ -4276,7 +4279,7 @@ function initWallpanel() {
 				if (count) {
 					// A random search returns a single file per picture (the video file for videos and live photos).
 					// Excluded pictures are replaced by further random pictures until count pictures are found
-					// or the search returns no new pictures.
+					// or the retry budget is exhausted. Random samples can repeat before all pictures are seen.
 					const maxRounds = 10;
 					const seen = new Set();
 					let usable = 0;
@@ -4292,13 +4295,11 @@ function initWallpanel() {
 							break;
 						}
 						readPreviewToken(headers);
-						let newResults = 0;
 						for (const photo of data) {
 							if (!photo.UID || seen.has(photo.UID)) {
 								continue;
 							}
 							seen.add(photo.UID);
-							newResults++;
 							const exclusionReason = getExclusionReason(photo);
 							if (exclusionReason) {
 								logger.debug(`Media item ${photo.UID}: ${exclusionReason}, fetching a replacement`);
@@ -4310,10 +4311,6 @@ function initWallpanel() {
 									break;
 								}
 							}
-						}
-						if (!newResults) {
-							// All returned pictures are known, there are no more matching pictures
-							break;
 						}
 					}
 				} else {

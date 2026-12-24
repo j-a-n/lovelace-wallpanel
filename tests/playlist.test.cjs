@@ -19,6 +19,7 @@ const makePanel = new Function(
 	"shuffleArray",
 	`const mediaLoadRetryDelay = 1000;
 	${slice("const renamedConfigOptions =", "let dashboardConfig =")}
+	${slice("function photoprismDateKey(", "function expandPhotoPrismQuery(")}
 	${slice("function normalizeImageUrl(", "function updateConfig(")}
 	${slice("function mediaSourceType(", "function getHaPanelLovelace(")}
 	const isObject = value => value && typeof value === "object" && !Array.isArray(value);
@@ -243,4 +244,25 @@ test("the next-folder button waits for a media list refresh before selecting the
 		panel.shown.map(({ url }) => url),
 		[`${third}/1.jpg`]
 	);
+});
+
+test("each PhotoPrism playlist item refreshes independently after midnight", () => {
+	const { panel } = harness([
+		{ image_url: "photoprism+https://a.test", media_list_update_interval: 3600 },
+		{ image_url: "photoprism+https://b.test", media_list_update_interval: 3600 }
+	]);
+	const midnight = new Date(2026, 0, 2).getTime();
+	panel.applyPlaylistItem(0, false);
+	panel.mediaList = ["a"];
+	panel.lastMediaListUpdate = midnight - 1000;
+	panel.photoprismMediaListDate = "2026-1-1";
+	panel.applyPlaylistItem(1);
+	assert.equal(panel.photoprismMediaListDate, null);
+	panel.mediaList = ["b"];
+	panel.lastMediaListUpdate = midnight;
+	panel.photoprismMediaListDate = "2026-1-2";
+	panel.applyPlaylistItem(0);
+	assert.equal(panel.isMediaListUpdateDue(midnight + 1000), true);
+	panel.applyPlaylistItem(1);
+	assert.equal(panel.isMediaListUpdateDue(midnight + 1000), false);
 });
