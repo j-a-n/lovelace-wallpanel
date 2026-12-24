@@ -18,6 +18,7 @@ function methods(from, to) {
 const browserMethods = [
 	methods("updateInfoContainerVisibility(", "createInfoBoxContent("),
 	methods("getVideoVolume(", "async switchActiveMedia("),
+	methods("async switchActiveMedia(", "async runMediaSwitch("),
 	methods("async startScreensaver(", "updateScreensaver("),
 	methods("switchMediaDirection(", "setCameraMotionDetectionEntityState("),
 	methods("isContentInteractionEvent(", "\n\t}\n\n\tif (!customElements")
@@ -291,7 +292,7 @@ document.body.append(panel);
   Object.assign(config, { touch_zone_size_previous_image: 0, touch_zone_size_next_image: 20 });
   panel.updateScreensaverButtons(false);
   const switches = [];
-  panel.switchActiveMedia = async event => switches.push(event === "next_folder" ? event : panel.mediaListDirection);
+  panel.switchActiveMedia = async (event, direction) => switches.push(event === "next_folder" ? event : direction);
   check(layer.childElementCount === 1 && layer.firstElementChild.style.width === "20%", "Legacy widths include zero");
   panel.updateScreensaverButtons(true);
   check(layer.childElementCount === 0, "Default zones leave interactive iframes unblocked");
@@ -407,7 +408,7 @@ document.body.append(panel);
     "Restart restores the configured volume and refreshes the cached button");
   pressAt(30, 30);
   check(panel.imageOne.volume === 0, "The first tap silences a video that starts with sound on");
-  panel.switchActiveMedia = async event => switches.push(event === "next_folder" ? event : panel.mediaListDirection);
+  panel.switchActiveMedia = async (event, direction) => switches.push(event === "next_folder" ? event : direction);
 
   config.screensaver_buttons = [];
   panel.updateScreensaverButtons(false);
@@ -431,6 +432,24 @@ document.body.append(panel);
   pressAt(innerWidth / 2, innerHeight - 5);
   pressAt(innerWidth / 2, innerHeight - 5);
   check(config.debug === true && panel.screensaverRunning(), "The background debug shortcut still works");
+  config.debug = false;
+  config.media_loading_indicator_delay = 0;
+  panel.mediaLoadingIndicator = document.createElement("div");
+  panel.mediaLoadingIndicator.className = "wallpanel-media-loading";
+  panel.mediaLoadingIndicator.hidden = true;
+  panel.screensaverContainer.append(panel.mediaLoadingIndicator);
+  delete panel.switchActiveMedia;
+  let finish;
+  panel.runMediaSwitch = () => new Promise(resolve => { finish = resolve; });
+  const pending = panel.nextImage();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const spinner = panel.mediaLoadingIndicator;
+  check(!spinner.hidden && spinner.getBoundingClientRect().width > 0, "Manual loading shows the spinner");
+  check(getComputedStyle(spinner, "::before").animationName === "wp-loading-spin", "Spinner animates");
+  check(getComputedStyle(spinner).pointerEvents === "none", "Spinner leaves navigation usable");
+  finish();
+  await pending;
+  check(spinner.hidden, "Spinner disappears after the switch");
   document.getElementById("result").textContent = "PASS " + checks + " browser checks";
 })().catch(error => {
   document.getElementById("result").textContent = "FAIL " + error.stack;

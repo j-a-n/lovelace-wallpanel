@@ -35,8 +35,9 @@ function harness(options = {}) {
 	const panel = makePanel(
 		config,
 		{ debug() {} },
-		async (url) => {
+		async (url, init) => {
 			fetches.push(url);
+			if (options.fetch) return options.fetch(url, init);
 			return new Response("media bytes", { status: options.httpStatus || 200 });
 		},
 		{ createObjectURL: () => "blob:test", revokeObjectURL() {} }
@@ -164,6 +165,26 @@ test("invalid media_type fails clearly before making a request", async () => {
 });
 
 for (const stream of [false, true]) {
+	test(`cancelling an authenticated video fetch aborts the request (stream_load_media=${stream})`, async () => {
+		const controller = new AbortController();
+		const h = harness({
+			config: { stream_load_media: stream },
+			startTag: "VIDEO",
+			fetch: (_, { headers, signal }) => {
+				assert.equal(headers["x-api-key"], "test-key");
+				assert.equal(signal, controller.signal);
+				return new Promise((resolve, reject) => {
+					signal.addEventListener("abort", () => reject(signal.reason));
+				});
+			}
+		});
+		h.panel.manualMediaLoad = { controller };
+		const pending = h.panel.updateMediaFromUrl(h.panel.current, "video", "video", { "x-api-key": "test-key" }, true);
+		controller.abort();
+		await assert.rejects(pending, { name: "AbortError" });
+		assert.deepEqual(h.attempts, []);
+	});
+
 	test(`forced fetch respects explicit image type (stream_load_media=${stream})`, async () => {
 		const h = harness({
 			config: { media_type: "image", force_load_media_with_fetch: true, stream_load_media: stream },
