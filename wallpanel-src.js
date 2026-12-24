@@ -3,7 +3,7 @@
  * Released under the GNU General Public License v3.0
  */
 
-const version = "4.70.2";
+const version = "4.71.0";
 const mediaLoadRetryDelay = 1000;
 const mediaListRetryDelay = 3000;
 const mediaListRateLimitRetryDelay = 60000;
@@ -150,6 +150,7 @@ const screensaverButtonLabels = {
 	"next-item": "Next item",
 	"next-folder": "Next folder",
 	"toggle-pause": "Pause or resume slideshow",
+	"toggle-video-sound": "Toggle video sound",
 	"stop-screensaver": "Exit screensaver",
 	"perform-action": "Perform Home Assistant action"
 };
@@ -2883,7 +2884,7 @@ function initWallpanel() {
 			if (mediaType === "video") {
 				// Do not set muted to true or the following error can occur:
 				// Uncaught (in promise) DOMException: The play() request was interrupted because video-only background media was paused to save power. https://goo.gl/LdLk22
-				Object.assign(newMediaElement, { preload: "auto", muted: false, volume: config.video_volume });
+				Object.assign(newMediaElement, { preload: "auto", muted: false, volume: this.getVideoVolume() });
 			}
 
 			mediaElement.replaceWith(newMediaElement);
@@ -4844,6 +4845,7 @@ function initWallpanel() {
 					controls: false
 				});
 
+				const panel = this;
 				return new Promise((resolve, reject) => {
 					let attempts = 0;
 					const maxAttempts = 20;
@@ -4864,7 +4866,7 @@ function initWallpanel() {
 						player.style.height = "100%";
 						video.autoplay = false;
 						video.muted = false;
-						video.volume = config.video_volume;
+						video.volume = panel.getVideoVolume();
 						video.style.maxHeight = "100%";
 						video.style.height = "100%";
 						if (video.readyState >= video.HAVE_ENOUGH_DATA) {
@@ -5108,6 +5110,10 @@ function initWallpanel() {
 			activeElem.style.setProperty("--hidden-height", hiddenHeight);
 		}
 
+		getVideoVolume() {
+			return this.videoVolumeOverride ?? config.video_volume;
+		}
+
 		startPlayingActiveMedia() {
 			const activeElem = this.getActiveMediaElement();
 			const videoElement = this.getActiveMediaElement(true);
@@ -5126,6 +5132,8 @@ function initWallpanel() {
 				}
 			};
 
+			// A video buffer can be reused without creating a new element.
+			videoElement.volume = this.getVideoVolume();
 			videoElement.loop = config.video_loop && videoElement.duration < config.display_time;
 			videoElement.play_to_end = config.video_play_to_end;
 			this.setDisplayTime();
@@ -5476,6 +5484,7 @@ function initWallpanel() {
 			this.mediaLoadRetryAt = 0;
 			this.screensaverStartedAt = Date.now();
 			const screensaverSessionId = ++this.screensaverSessionId;
+			this.videoVolumeOverride = undefined;
 			this.screensaverStoppedAt = null;
 			this.currentWidth = this.screensaverContainer.clientWidth;
 			this.currentHeight = this.screensaverContainer.clientHeight;
@@ -6122,7 +6131,10 @@ function initWallpanel() {
 			}
 
 			const key = JSON.stringify(buttons);
-			if (key === this.screensaverButtonsKey && this.screensaverButtonActions) return;
+			if (key === this.screensaverButtonsKey && this.screensaverButtonActions) {
+				this.updateVideoSoundButtons();
+				return;
+			}
 			this.screensaverButtonsKey = key;
 			this.screensaverButtonActions = new Map();
 			this.screensaverButtonLayer.textContent = "";
@@ -6137,6 +6149,13 @@ function initWallpanel() {
 				const name = action?.action;
 				if (!Object.prototype.hasOwnProperty.call(screensaverButtonLabels, name)) {
 					logger.warn(`screensaver_buttons[${index}] has an unknown or missing tap action`);
+					continue;
+				}
+				if (
+					name === "toggle-video-sound" &&
+					(!Number.isFinite(action.volume_percent) || action.volume_percent <= 0 || action.volume_percent > 100)
+				) {
+					logger.warn(`screensaver_buttons[${index}] needs a volume_percent greater than 0 and at most 100`);
 					continue;
 				}
 				if (
@@ -6160,10 +6179,12 @@ function initWallpanel() {
 				if (settings.invisible === true) {
 					button.setAttribute("data-invisible", "");
 				} else {
-					const icon = typeof settings.icon === "string" ? settings.icon.trim() : "";
+					let icon = typeof settings.icon === "string" ? settings.icon.trim() : "";
+					if (!icon && name === "toggle-video-sound") icon = "mdi:volume-off";
 					if (icon) {
 						const iconElement = document.createElement("ha-icon");
 						iconElement.setAttribute("icon", icon);
+						if (name === "toggle-video-sound") iconElement.dataset.offIcon = icon;
 						iconElement.setAttribute("aria-hidden", "true");
 						button.appendChild(iconElement);
 					}
@@ -6192,6 +6213,17 @@ function initWallpanel() {
 				fragment.appendChild(button);
 			}
 			this.screensaverButtonLayer.appendChild(fragment);
+			this.updateVideoSoundButtons();
+		}
+
+		updateVideoSoundButtons() {
+			const soundOn = this.getVideoVolume() > 0;
+			for (const [button, action] of this.screensaverButtonActions) {
+				if (action.action !== "toggle-video-sound") continue;
+				button.setAttribute("aria-pressed", String(soundOn));
+				const icon = button.querySelector("ha-icon");
+				if (icon) icon.setAttribute("icon", soundOn ? "mdi:volume-medium" : icon.dataset.offIcon);
+			}
 		}
 
 		async performScreensaverButtonAction(action, now) {
@@ -6213,6 +6245,13 @@ function initWallpanel() {
 					case "toggle-pause":
 						this.togglePlayPause();
 						break;
+					case "toggle-video-sound": {
+						this.videoVolumeOverride = this.getVideoVolume() > 0 ? 0 : action.volume_percent / 100;
+						const video = this.getActiveMediaElement(true);
+						if (video.tagName.toLowerCase() === "video") video.volume = this.videoVolumeOverride;
+						this.updateVideoSoundButtons();
+						break;
+					}
 					case "stop-screensaver":
 						this.stopScreensaverFromInteraction(now);
 						break;

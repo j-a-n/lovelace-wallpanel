@@ -17,6 +17,7 @@ function methods(from, to) {
 }
 const browserMethods = [
 	methods("updateInfoContainerVisibility(", "createInfoBoxContent("),
+	methods("getVideoVolume(", "async switchActiveMedia("),
 	methods("async startScreensaver(", "updateScreensaver("),
 	methods("switchMediaDirection(", "setCameraMotionDetectionEntityState("),
 	methods("isContentInteractionEvent(", "\n\t}\n\n\tif (!customElements")
@@ -154,7 +155,7 @@ ${buttonConstants}
 const config = { content_interaction: true, show_images: false, control_reactivation_time: 0 };
 const warnings = [];
 const logger = { debug() {}, purgeMessages() {}, warn(message) { warnings.push(message); } };
-const updateConfig = () => {};
+const updateConfig = () => panel.updateScreensaverButtons(false);
 const isActive = () => true;
 const isObject = (value) => value && typeof value === "object" && !Array.isArray(value);
 const hideAllMessages = () => false;
@@ -239,8 +240,7 @@ panel.getActiveMediaElement = () => panel.imageOne;
 panel.getMoreInfoDialog = () => undefined;
 panel.releaseAllMedia = () => {};
 for (const name of [
-  "setDefaultStyle", "setDisplayTime", "setupScreensaver", "setScreensaverEntityState", "closeMoreInfoDialog",
-  "startPlayingActiveMedia"
+  "setDefaultStyle", "setDisplayTime", "setupScreensaver", "setScreensaverEntityState", "closeMoreInfoDialog"
 ]) {
   panel[name] = () => {};
 }
@@ -375,6 +375,39 @@ document.body.append(panel);
   check(folderButton === targetAt(innerWidth / 2, innerHeight - 5), "The bottom touch zone is hit-testable");
   pressAt(innerWidth / 2, innerHeight - 5);
   check(switches.at(-1) === "next_folder", "Tapping the invisible button requests a folder change");
+
+  config.video_volume = 0;
+  config.screensaver_buttons = [
+    { position: { left: 10, top: 10 }, size: { width: 56, height: 56 }, icon: "mdi:volume-off",
+      tap_action: { action: "toggle-video-sound", volume_percent: 30 } },
+    { tap_action: { action: "toggle-video-sound", volume_percent: 101 } }
+  ];
+  panel.updateScreensaverButtons(false);
+  const sound = layer.firstElementChild;
+  const icon = sound.querySelector("ha-icon");
+  check(layer.childElementCount === 1 && warnings.at(-1).includes("volume_percent"), "Invalid volume is rejected");
+  panel.imageOne = document.createElement("video");
+  panel.imageOne.play = async () => {};
+  panel.startPlayingActiveMedia();
+  check(panel.imageOne.volume === 0 && sound.getAttribute("aria-pressed") === "false", "Sound starts off");
+  pressAt(30, 30);
+  check(panel.imageOne.volume === 0.3 && sound.getAttribute("aria-pressed") === "true" &&
+    icon.getAttribute("icon") === "mdi:volume-medium", "A tap sets the active video's volume to 30%");
+  panel.imageOne.volume = 1;
+  panel.startPlayingActiveMedia();
+  check(panel.imageOne.volume === 0.3, "The volume carries over when a video buffer is reused");
+  pressAt(30, 30);
+  check(panel.imageOne.volume === 0 && icon.getAttribute("icon") === "mdi:volume-off", "A second tap silences the video");
+  pressAt(30, 30);
+  panel.stopScreensaver();
+  config.video_volume = 0.6;
+  panel.switchActiveMedia = async () => panel.startPlayingActiveMedia();
+  await panel.startScreensaver();
+  check(panel.imageOne.volume === 0.6 && sound.getAttribute("aria-pressed") === "true",
+    "Restart restores the configured volume and refreshes the cached button");
+  pressAt(30, 30);
+  check(panel.imageOne.volume === 0, "The first tap silences a video that starts with sound on");
+  panel.switchActiveMedia = async event => switches.push(event === "next_folder" ? event : panel.mediaListDirection);
 
   config.screensaver_buttons = [];
   panel.updateScreensaverButtons(false);

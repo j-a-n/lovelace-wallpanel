@@ -65,6 +65,7 @@ Use numbers for pixels or CSS strings such as `'15%'`, `56px`, or `2rem` in `pos
 | `previous-item` / `next-item` | Show the previous or next media item. Add `change_playback_direction: true` to continue playback in that direction, as the default edge buttons do. |
 | `next-folder` | With [`media_order: random_path`](media-sources.md#random-path-order), skip to the first item in the next folder in the shuffled order. The action has no effect when only one folder contains eligible media. |
 | `toggle-pause` | Pause or resume the slideshow. |
+| `toggle-video-sound` | Turn video sound on at the configured `volume_percent` or turn it off. |
 | `stop-screensaver` | Return to the dashboard. |
 | `perform-action` | Run a Home Assistant action using `perform_action` and optional `target` and `data` mappings. Use a Home Assistant script for multiple steps. |
 
@@ -83,6 +84,28 @@ wallpanel:
       tap_action:
         action: next-folder
 ```
+
+### Toggle video sound
+
+This button starts with the sound off. Tap it to set the current video's volume to 30%, then tap again to silence it. The icon switches between `mdi:volume-off` and `mdi:volume-medium`.
+
+```yaml
+wallpanel:
+  video_volume: 0
+  stop_screensaver_on_mouse_move: false
+  screensaver_buttons:
+    - position: { right: 16px, bottom: 16px }
+      size: { width: 56px, height: 56px }
+      icon: mdi:volume-off
+      aria_label: Toggle video sound
+      tap_action:
+        action: toggle-video-sound
+        volume_percent: 30
+```
+
+Set `volume_percent` to a number greater than 0 and up to 100. The selected volume carries over to subsequent videos in the same screensaver session. Each new session starts at `video_volume` on a scale from 0 to 1. For example, with `video_volume: 0.3`, the first tap turns the sound off.
+
+To keep the default navigation areas, include both edge buttons from the [migration example](#migrate-the-legacy-touch-zones) in the same list.
 
 ### Migrate the legacy touch zones
 
