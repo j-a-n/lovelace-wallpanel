@@ -146,6 +146,7 @@ const renamedConfigOptions = {
 const defaultTouchZoneWidth = 15;
 const deprecatedTouchZoneOptions = ["touch_zone_size_previous_image", "touch_zone_size_next_image"];
 let warnedAboutLegacyTouchZones = false;
+const warnedAboutLegacyMediaMethods = new Set();
 const screensaverButtonLabels = {
 	"previous-item": "Previous item",
 	"next-item": "Next item",
@@ -1944,9 +1945,9 @@ function initWallpanel() {
 			}
 			logger.debug(`Executing command "${command}"`);
 			if (command == "next") {
-				this.nextImage();
+				this.nextMedia();
 			} else if (command == "previous") {
-				this.previousImage();
+				this.previousMedia();
 			} else if (command == "pause") {
 				if (!this.isPaused) this.togglePlayPause();
 			} else if (command == "resume") {
@@ -5531,7 +5532,7 @@ function initWallpanel() {
 			if (!keepDisplayTimer) {
 				this.lastMediaUpdate = Date.now();
 				if (this.isPaused) {
-					// Case of calls to nextImage()/previousImage() when slideshow is paused.
+					// Manual navigation can also occur while the slideshow is paused.
 					// Preserve paused state.
 					this.mediaTimeElapsedBeforePause = 0;
 				}
@@ -5939,13 +5940,29 @@ function initWallpanel() {
 		}
 
 		// API for use with Browser Mod.
-		nextImage() {
+		nextMedia() {
 			return this.switchActiveMedia("user_action", "forwards");
 		}
 
-		// API for use with Browser Mod.
-		previousImage() {
+		previousMedia() {
 			return this.switchActiveMedia("user_action", "backwards");
+		}
+
+		// Keep existing Browser Mod automations working during migration.
+		nextImage() {
+			if (!warnedAboutLegacyMediaMethods.has("nextImage")) {
+				warnedAboutLegacyMediaMethods.add("nextImage");
+				logger.warn("WallPanel: nextImage() is deprecated. Use nextMedia() instead.");
+			}
+			return this.nextMedia();
+		}
+
+		previousImage() {
+			if (!warnedAboutLegacyMediaMethods.has("previousImage")) {
+				warnedAboutLegacyMediaMethods.add("previousImage");
+				logger.warn("WallPanel: previousImage() is deprecated. Use previousMedia() instead.");
+			}
+			return this.previousMedia();
 		}
 
 		// API for use with Browser Mod.
@@ -6355,9 +6372,9 @@ function initWallpanel() {
 						if (action.change_playback_direction === true) {
 							await this.switchMediaDirection(action.action === "next-item" ? "forwards" : "backwards");
 						} else if (action.action === "next-item") {
-							await this.nextImage();
+							await this.nextMedia();
 						} else {
-							await this.previousImage();
+							await this.previousMedia();
 						}
 						break;
 					case "next-folder":

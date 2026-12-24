@@ -441,7 +441,7 @@ document.body.append(panel);
   delete panel.switchActiveMedia;
   let finish;
   panel.runMediaSwitch = () => new Promise(resolve => { finish = resolve; });
-  const pending = panel.nextImage();
+  const pending = panel.nextMedia();
   await new Promise(resolve => setTimeout(resolve, 10));
   const spinner = panel.mediaLoadingIndicator;
   check(!spinner.hidden && spinner.getBoundingClientRect().width > 0, "Manual loading shows the spinner");

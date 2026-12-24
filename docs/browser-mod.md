@@ -105,6 +105,8 @@ document.querySelector("home-assistant").shadowRoot.querySelector("home-assistan
 |---|---|
 | `stopScreensaver()` | Stop the screensaver |
 | `togglePlayPause()` | Play or pause the slideshow |
-| `nextImage()` | Navigate to the next image |
-| `previousImage()` | Navigate to the previous image |
+| `nextMedia()` | Show the next media item |
+| `previousMedia()` | Show the previous media item |
+
+Both methods preserve the slideshow's playback direction. The deprecated aliases `nextImage()` and `previousImage()` still work. WallPanel logs a warning once per alias per page load.
 

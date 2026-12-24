@@ -45,7 +45,9 @@ const makePanel = new Function(
 
 function harness(playlist, options = {}) {
 	const config = { ...defaults, playlist, ...options };
-	const panel = makePanel(config, { debug() {}, info() {}, error() {} }, (items) => items);
+	const warnings = [];
+	const logger = { debug() {}, info() {}, error() {}, warn: (message) => warnings.push(message) };
+	const panel = makePanel(config, logger, (items) => items);
 	Object.assign(panel, {
 		playlistIndex: 0,
 		playlistCycle: 0,
@@ -95,8 +97,32 @@ function harness(playlist, options = {}) {
 	panel._switchActiveMedia = (element) => {
 		panel.shown.push({ index: panel.playlistIndex, url: element.mediaUrl, displayTime: config.display_time });
 	};
-	return { panel, config };
+	return { panel, config, warnings };
 }
+
+test("Browser Mod aliases still navigate and warn once per deprecated method", async () => {
+	const { panel, warnings } = harness([], { image_url: "immich+https://immich.test/api" });
+	panel.mediaList = ["a", "b", "c"];
+	panel.mediaIndex = 0;
+	panel.mediaListDirection = "backwards";
+	await panel.nextMedia();
+	await panel.previousMedia();
+	await panel.performScreensaverButtonAction({ action: "next-item" });
+	await panel.performScreensaverButtonAction({ action: "previous-item" });
+	assert.deepEqual(warnings, []);
+	for (let i = 0; i < 2; i++) {
+		await panel.nextImage();
+		await panel.previousImage();
+	}
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		["b", "a", "b", "a", "b", "a", "b", "a"]
+	);
+	assert.equal(panel.mediaListDirection, "backwards");
+	assert.equal(warnings.length, 2);
+	assert.match(warnings[0], /nextImage\(\) is deprecated.*nextMedia\(\)/);
+	assert.match(warnings[1], /previousImage\(\) is deprecated.*previousMedia\(\)/);
+});
 
 for (const media_order of ["random", "random_path"]) {
 	test(`a mixed playlist loops with the configured cycle counts when inheriting ${media_order}`, async () => {
@@ -329,7 +355,7 @@ test("manual steps during a pending automatic load preserve one-shot direction",
 	};
 	const transition = panel.switchActiveMedia("display_time_elapsed");
 	const next = panel.performScreensaverButtonAction({ action: "next-item", change_playback_direction: true });
-	const previous = panel.previousImage();
+	const previous = panel.previousMedia();
 	finish();
 	await Promise.all([transition, next, previous]);
 	await panel.switchActiveMedia("display_time_elapsed");
@@ -343,8 +369,8 @@ test("manual navigation in synced mode steps from the displayed item", async () 
 	const { panel } = harness([], { image_url: "immich+https://immich.test/api", media_order: "random_but_synced" });
 	panel.mediaList = ["a", "b", "c"];
 	panel.mediaIndex = 0;
-	await panel.previousImage();
-	await panel.nextImage();
+	await panel.previousMedia();
+	await panel.nextMedia();
 	assert.deepEqual(
 		panel.shown.map(({ url }) => url),
 		["c", "a"]
@@ -396,18 +422,18 @@ test("a reverse gesture restores the visible item and cancels the configured ind
 	await panel.switchActiveMedia("start");
 	const load = panel.updateMedia;
 	panel.updateMedia = () => new Promise(() => {});
-	const first = panel.nextImage();
+	const first = panel.nextMedia();
 	t.mock.timers.tick(499);
 	assert.equal(panel.mediaLoadingIndicator.hidden, true);
-	const second = panel.nextImage();
+	const second = panel.nextMedia();
 	await first;
-	await panel.previousImage();
+	await panel.previousMedia();
 	await second;
 	t.mock.timers.tick(500);
 	assert.equal(panel.mediaLoadingIndicator.hidden, true);
 	assert.equal(panel.mediaIndex, 0);
 	panel.updateMedia = load;
-	await panel.nextImage();
+	await panel.nextMedia();
 	assert.deepEqual(
 		panel.shown.map(({ url }) => url),
 		["a", "b"]
@@ -425,7 +451,7 @@ test("the indicator includes time waiting for a refresh and clears after a faile
 		});
 	const refresh = panel.updateMediaList(null, true);
 	panel.updateMedia = async () => null;
-	const next = panel.nextImage();
+	const next = panel.nextMedia();
 	t.mock.timers.tick(99);
 	assert.equal(panel.mediaLoadingIndicator.hidden, true);
 	t.mock.timers.tick(1);
