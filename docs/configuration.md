@@ -92,14 +92,15 @@ You can set the following configuration parameters for every individual Home Ass
 | image_animation_ken_burns_delay  | Start Ken Burns effect with a delay (in seconds).                                                      | 0          |
 | image_animation_ken_burns_duration | Specifies the duration of the Ken Burns effect in seconds. If set to 0, the `display_time` value is used instead. | 0          |
 | video_loop                       | Loop video until `display_time` is reached? Otherwise, immediately switch to the next media at the end of the video playback.  | false     |
-| video_volume                     | Volume of videos being played (0=0%, 1=100%).                                                          | 0.0        |
+| video_volume                     | Initial video volume (0 = 0%, 1 = 100%). Use a [video sound button](screensaver.md#toggle-video-sound) to change it during the screensaver session. | 0.0 |
 | video_play_to_end                     | Play every Video until its end, no matter how long they are.                                                          | false        |
 | show_image_info                  | Show image info (EXIF / API) on top of image? Only available for local jpeg images containing EXIF data and images from the new Unsplash API. The config name was `show_exif_info` before version 4.7. | false      |
 | show_progress_bar                | Show animated progress bar towards next image being displayed?                                         | false      |
 | fetch_address_data               | Fetch address data for EXIF GPS coordinates from nominatim.openstreetmap.org?                          | false      |
 | image_info_template              | Format of image info display (HTML). ${EXIF-tag-name} will be replaced with the corresponding EXIF tag value. The config name was `exif_info_template` before version 4.7. | ${DateTimeOriginal} |
-| touch_zone_size_next_image       | Size of the area on the right side of the screen at which a click will show the next image (as a percentage of the total screen width, 0 = disabled).   | 15         |
-| touch_zone_size_previous_image   | Size of the area on the left side of the screen at which a click will show the previous image (as a percentage of the total screen width, 0 = disabled).   | 15         |
+| screensaver_buttons              | List of [screensaver buttons](screensaver.md#screensaver-buttons). An empty list disables all buttons. | Uses the default touch zones |
+| touch_zone_size_next_image       | Deprecated. Right edge button width as a percentage of the screen width (0 = disabled). See [migration to screensaver buttons](screensaver.md#migrate-the-legacy-touch-zones). | 15 |
+| touch_zone_size_previous_image   | Deprecated. Left edge button width as a percentage of the screen width (0 = disabled). See [migration to screensaver buttons](screensaver.md#migrate-the-legacy-touch-zones). | 15 |
 | info_animation_duration_x        | Animation duration in seconds for the movement of the info box in x-direction (0 = no animation).      | 0          |
 | info_animation_duration_y        | Animation duration in seconds for the movement of the info box in y-direction (0 = no animation).      | 0          |
 | info_animation_timing_function_x | The CSS timing-function to use for the animation of the info box movement in x-direction.              | ease       |
@@ -117,6 +118,7 @@ You can set the following configuration parameters for every individual Home Ass
 | profile                          | Configuration profile to activate. If browser_mod is installed, `${browser_id}` will be replaced with Browser ID (see [Browser Mod](browser-mod.md#placeholder-browser_id)). |            |
 | profile_entity                   | An entity of type 'input_text' used for dynamic activation of profiles. If browser_mod is installed, `${browser_id}` will be replaced with Browser ID (see [Browser Mod](browser-mod.md#placeholder-browser_id)). |            |
 | command_entity                   | An entity of type 'input_text' used to send commands like `next` or `previous` to WallPanel. See [Commands from Home Assistant](configuration.md#commands-from-home-assistant). |            |
+| config_entity                    | An entity whose `wallpanel` attribute (a dictionary of configuration options) is applied on top of the configuration. See [Configuration from an entity attribute](configuration.md#configuration-from-an-entity-attribute). |            |
 | camera_motion_detection_enabled          | Activate camera based motion detection? Screensaver is stopped when movement is detected See [Camera motion detection](camera-motion-detection.md) for details. | false      |
 | camera_motion_detection_stop_screensaver | Stop screensaver when motion is detected?                                                      | true       |
 | camera_motion_detection_set_entity       | An entity of type 'input_boolean' to update with the motion detection state (on = motion detected, off = no motion detected). | | 
@@ -362,6 +364,33 @@ script:
 wallpanel:
   command_entity: input_text.wallpanel_command
 ```
+
+## Configuration from an entity attribute
+With `config_entity`, configuration options can be changed from Home Assistant without changing the dashboard.
+The `wallpanel` attribute of the entity must be a dictionary of configuration options,
+it is applied after all profiles and URL query parameters.
+The configuration is updated whenever the attribute changes.
+If the entity or the attribute does not exist, or the attribute is not a dictionary, it is ignored.
+The options `profile`, `profiles`, `profile_entity` and `config_entity` can't be set this way.
+
+A template sensor can provide the attribute, for example:
+```yaml
+template:
+  - sensor:
+      - name: WallPanel config
+        state: "{{ states('input_select.wallpanel_album') }}"
+        attributes:
+          wallpanel: >
+            {{ {"photoprism_album_names": [states('input_select.wallpanel_album')]} }}
+```
+
+```yaml
+wallpanel:
+  config_entity: sensor.wallpanel_config
+```
+
+`config_entity` and `profile_entity` can refer to the same entity, the profile is selected by the state
+and the attribute adjusts the configuration of the selected profile.
 
 ## Enable WallPanel on specific Views
 To enable WallPanel only on specific views, use the `enabled_on_views` configuration option.
