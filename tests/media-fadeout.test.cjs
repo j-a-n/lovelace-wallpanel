@@ -15,7 +15,9 @@ const makeMethods = new Function(
 	"setTimeout",
 	"logger",
 	"getHaCameraStreamPlayerAndVideo",
-	`return new (class {${methods("_switchActiveMedia(", "setupScreensaver(")}
+	`return new (class {${methods("getVideoVolume(", "async switchActiveMedia(")}
+	${methods("togglePlayPause(", "setCameraMotionDetectionEntityState(")}
+	${methods("_switchActiveMedia(", "setupScreensaver(")}
 	${methods("releaseAllMedia(", "replaceMediaElement(")}})();`
 );
 
@@ -142,4 +144,40 @@ test("zero-duration fades still release the outgoing buffer", () => {
 	assert.equal(timers[0].delay, 0);
 	timers[0].callback();
 	assert.deepEqual(releases, [panel.imageOne]);
+});
+
+test("moving to a video keeps it paused until playback is resumed", () => {
+  const { panel } = harness();
+  delete panel.startPlayingActiveMedia;
+  panel.isPaused = false;
+  panel.lastMediaUpdate = Date.now();
+  panel.pauseIndicator = { style: {} };
+  panel.progressBar = { style: {} };
+  panel.screensaverRunning = () => true;
+  panel.getActiveMediaElement = () =>
+    panel.imageOneContainer.style.opacity == 1
+      ? panel.imageOne
+      : panel.imageTwo;
+  let timingUpdates = 0;
+  panel.setDisplayTime = () => timingUpdates++;
+  let plays = 0;
+  Object.assign(panel.imageTwo, {
+    tagName: "VIDEO",
+    addEventListener() {},
+    play() {
+      plays++;
+      return Promise.resolve();
+    },
+  });
+
+  panel.togglePlayPause();
+  panel._switchActiveMedia(panel.imageTwo, 0);
+  assert.equal(panel.getActiveMediaElement(), panel.imageTwo);
+  assert.equal(panel.isPaused, true);
+  assert.equal(timingUpdates, 1);
+  assert.equal(plays, 0);
+
+  panel.togglePlayPause();
+  assert.equal(panel.isPaused, false);
+  assert.equal(plays, 1);
 });
