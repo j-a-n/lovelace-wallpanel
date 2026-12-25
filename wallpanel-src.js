@@ -5137,6 +5137,8 @@ function initWallpanel() {
 			videoElement.loop = config.video_loop && videoElement.duration < config.display_time;
 			videoElement.play_to_end = config.video_play_to_end;
 			this.setDisplayTime();
+			if (this.isPaused) return;
+
 			if (!videoElement.loop && !videoElement._wp_video_playback_listeners) {
 				// Immediately switch to next image at the end of the playback.
 				const onTimeUpdate = () => {
