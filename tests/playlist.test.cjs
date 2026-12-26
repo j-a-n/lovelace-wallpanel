@@ -34,7 +34,11 @@ const makePanel = new Function(
 		${slice("\t\tupdateMediaPathQueue(", "\t\tasync updateMediaListFromMediaSource(")}
 		${slice("\t\tgetNextMediaURL(", "\t\tasync updateMediaFromMediaSource(")}
 		${slice("\t\tasync switchActiveMedia(", "\t\t_switchActiveMedia(")}
+		${slice("\t\t_switchActiveMedia(", "\t\tsetupScreensaver(")}
+		${slice("\t\tgetMediaElement(", "\t\treleaseMediaElement(")}
+		${slice("\t\tupdateScreensaver(", "\t\tswitchMediaDirection(")}
 		${slice("\t\tasync startScreensaver(", "\t\tscreensaverRunning(")}
+		${slice("\t\tswitchMediaDirection(", "\t\ttogglePlayPause(")}
 		${slice("\t\tasync performScreensaverButtonAction(", "\n\t}\n\n\tif (!customElements")}
 	})();
 	return panel;`
@@ -42,7 +46,9 @@ const makePanel = new Function(
 
 function harness(playlist, options = {}) {
 	const config = { ...defaults, playlist, ...options };
-	const panel = makePanel(config, { debug() {}, info() {}, error() {} }, (items) => items);
+	const warnings = [];
+	const logger = { debug() {}, info() {}, error() {}, warn: (message) => warnings.push(message) };
+	const panel = makePanel(config, logger, (items) => items);
 	Object.assign(panel, {
 		playlistIndex: 0,
 		playlistCycle: 0,
@@ -58,11 +64,14 @@ function harness(playlist, options = {}) {
 		imageOneContainer: { style: {} },
 		imageTwoContainer: { style: {} },
 		pauseIndicator: { style: {} },
+		mediaLoadingIndicator: { hidden: true },
 		style: {},
 		cameraMotionDetection: { stop() {} },
 		shown: []
 	});
 	for (const name of [
+		"releaseMediaElement",
+		"restartProgressBarAnimation",
 		"setDisplayTime",
 		"setDefaultStyle",
 		"closeMoreInfoDialog",
@@ -89,8 +98,32 @@ function harness(playlist, options = {}) {
 	panel._switchActiveMedia = (element) => {
 		panel.shown.push({ index: panel.playlistIndex, url: element.mediaUrl, displayTime: config.display_time });
 	};
-	return { panel, config };
+	return { panel, config, warnings };
 }
+
+test("Browser Mod aliases still navigate and warn once per deprecated method", async () => {
+	const { panel, warnings } = harness([], { image_url: "immich+https://immich.test/api" });
+	panel.mediaList = ["a", "b", "c"];
+	panel.mediaIndex = 0;
+	panel.mediaListDirection = "backwards";
+	await panel.nextMedia();
+	await panel.previousMedia();
+	await panel.performScreensaverButtonAction({ action: "next-item" });
+	await panel.performScreensaverButtonAction({ action: "previous-item" });
+	assert.deepEqual(warnings, []);
+	for (let i = 0; i < 2; i++) {
+		await panel.nextImage();
+		await panel.previousImage();
+	}
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		["b", "a", "b", "a", "b", "a", "b", "a"]
+	);
+	assert.equal(panel.mediaListDirection, "backwards");
+	assert.equal(warnings.length, 2);
+	assert.match(warnings[0], /nextImage\(\) is deprecated.*nextMedia\(\)/);
+	assert.match(warnings[1], /previousImage\(\) is deprecated.*previousMedia\(\)/);
+});
 
 for (const media_order of ["random", "random_path"]) {
 	test(`a mixed playlist loops with the configured cycle counts when inheriting ${media_order}`, async () => {
@@ -265,4 +298,188 @@ test("each PhotoPrism playlist item refreshes independently after midnight", () 
 	assert.equal(panel.isMediaListUpdateDue(midnight + 1000), true);
 	panel.applyPlaylistItem(1);
 	assert.equal(panel.isMediaListUpdateDue(midnight + 1000), false);
+});
+
+test("a shuffled Immich refresh during a transition preserves both neighbors", async (t) => {
+	const { panel } = harness([], {
+		image_url: "immich+https://immich.test/api",
+		immich_memories: true,
+		media_list_update_interval: 150,
+		display_time: 10,
+		stream_load_media: true
+	});
+	delete panel._switchActiveMedia;
+	delete panel.getActiveMediaElement;
+	delete panel.getInactiveMediaElement;
+	panel.imageOne = { tagName: "IMG", style: {} };
+	panel.imageTwo = { tagName: "IMG", style: {} };
+	panel.imageOneContainer.style.opacity = 1;
+	panel.imageTwoContainer.style.opacity = 0;
+	panel.screenWakeLock = { enabled: false };
+	panel.getMoreInfoDialog = () => null;
+	panel.getDisplayTime = () => 10;
+	t.after(() => clearTimeout(panel.afterFadeoutTimer));
+	const releases = [];
+	panel.releaseMediaElement = (element) => releases.push(element.mediaUrl);
+	for (const name of [
+		"updateInfoContainerVisibility",
+		"setMediaDataInfo",
+		"setMediaDimensions",
+		"setImageURLEntityState",
+		"startPlayingActiveMedia",
+		"restartProgressBarAnimation",
+		"restartKenBurnsEffect"
+	]) {
+		panel[name] = () => {};
+	}
+	panel.updateMedia = async (element, url = panel.getNextMediaURL()) => {
+		element.mediaUrl = url;
+		return element;
+	};
+	panel.mediaList = ["a", "b", "c", "d"];
+	await panel.switchActiveMedia("start");
+	await panel.switchActiveMedia("display_time_elapsed");
+	assert.equal(panel.getActiveMediaElement().mediaUrl, "b");
+	assert.ok(panel.afterFadeoutTimer);
+	panel.updateMediaListFromImmichAPI = async () => {
+		panel.mediaList = ["d", "c", "a", "b"];
+	};
+	await panel.updateMediaList(null, true);
+	const load = panel.updateMedia;
+	panel.updateMedia = async (element, url) => {
+		element.style.visibility = "hidden";
+		await Promise.resolve();
+		panel.updateScreensaver();
+		assert.equal(element.style.visibility, "hidden");
+		element.style.visibility = "visible";
+		return load(element, url);
+	};
+	await panel.performScreensaverButtonAction({ action: "next-item", change_playback_direction: true });
+	assert.equal(panel.getActiveMediaElement().mediaUrl, "c");
+	assert.equal(releases.at(-1), "a");
+	await panel.performScreensaverButtonAction({ action: "previous-item", change_playback_direction: true });
+	assert.equal(panel.getActiveMediaElement().mediaUrl, "b");
+});
+
+test("manual steps during a pending automatic load preserve one-shot direction", async () => {
+	const { panel } = harness([], { image_url: "immich+https://immich.test/api" });
+	panel.mediaList = ["a", "b", "c", "d"];
+	await panel.switchActiveMedia("start");
+	const load = panel.updateMedia;
+	let finish;
+	const pending = new Promise((resolve) => {
+		finish = resolve;
+	});
+	panel.updateMedia = async (...args) => {
+		const element = await load(...args);
+		await pending;
+		return element;
+	};
+	const transition = panel.switchActiveMedia("display_time_elapsed");
+	const next = panel.performScreensaverButtonAction({ action: "next-item", change_playback_direction: true });
+	const previous = panel.previousMedia();
+	finish();
+	await Promise.all([transition, next, previous]);
+	await panel.switchActiveMedia("display_time_elapsed");
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		["a", "b", "c"]
+	);
+});
+
+test("manual navigation in synced mode steps from the displayed item", async () => {
+	const { panel } = harness([], { image_url: "immich+https://immich.test/api", media_order: "random_but_synced" });
+	panel.mediaList = ["a", "b", "c"];
+	panel.mediaIndex = 0;
+	await panel.previousMedia();
+	await panel.nextMedia();
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		["c", "a"]
+	);
+});
+
+for (const direction of ["forwards", "backwards"]) {
+	test(`a second ${direction} gesture cancels the pending item and skips it`, async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const { panel } = harness([], { image_url: "immich+https://immich.test/api", stream_load_media: true });
+		panel.mediaList = ["a", "b", "c", "d"];
+		panel.mediaIndex = direction === "forwards" ? 0 : 2;
+		const action = {
+			action: direction === "forwards" ? "next-item" : "previous-item",
+			change_playback_direction: true
+		};
+		const load = panel.updateMedia;
+		let finish;
+		panel.updateMedia = (element, url) => {
+			if (url !== "b") return load(element, url);
+			return new Promise((resolve) => {
+				finish = () => resolve({ mediaUrl: url });
+			});
+		};
+		const first = panel.performScreensaverButtonAction(action);
+		const signal = panel.manualMediaLoad.controller.signal;
+		t.mock.timers.tick(249);
+		assert.equal(panel.mediaLoadingIndicator.hidden, true);
+		t.mock.timers.tick(1);
+		assert.equal(panel.mediaLoadingIndicator.hidden, false);
+		const second = panel.performScreensaverButtonAction(action);
+		assert.equal(signal.aborted, true);
+		await Promise.all([first, second]);
+		finish();
+		await Promise.resolve();
+		assert.equal(panel.mediaLoadingIndicator.hidden, true);
+		assert.equal(panel.mediaLoadRetryAt, 0);
+		assert.deepEqual(
+			panel.shown.map(({ url }) => url),
+			[direction === "forwards" ? "c" : "a"]
+		);
+	});
+}
+
+test("a reverse gesture restores the visible item and cancels the configured indicator timer", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { panel } = harness([], { image_url: "immich+https://immich.test/api", media_loading_indicator_delay: 500 });
+	panel.mediaList = ["a", "b", "c"];
+	await panel.switchActiveMedia("start");
+	const load = panel.updateMedia;
+	panel.updateMedia = () => new Promise(() => {});
+	const first = panel.nextMedia();
+	t.mock.timers.tick(499);
+	assert.equal(panel.mediaLoadingIndicator.hidden, true);
+	const second = panel.nextMedia();
+	await first;
+	await panel.previousMedia();
+	await second;
+	t.mock.timers.tick(500);
+	assert.equal(panel.mediaLoadingIndicator.hidden, true);
+	assert.equal(panel.mediaIndex, 0);
+	panel.updateMedia = load;
+	await panel.nextMedia();
+	assert.deepEqual(
+		panel.shown.map(({ url }) => url),
+		["a", "b"]
+	);
+});
+
+test("the indicator includes time waiting for a refresh and clears after a failed load", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { panel } = harness([], { image_url: "immich+https://immich.test/api", media_loading_indicator_delay: 100 });
+	panel.mediaList = ["a", "b", "c"];
+	let finish;
+	panel.updateMediaListFromImmichAPI = () =>
+		new Promise((resolve) => {
+			finish = resolve;
+		});
+	const refresh = panel.updateMediaList(null, true);
+	panel.updateMedia = async () => null;
+	const next = panel.nextMedia();
+	t.mock.timers.tick(99);
+	assert.equal(panel.mediaLoadingIndicator.hidden, true);
+	t.mock.timers.tick(1);
+	assert.equal(panel.mediaLoadingIndicator.hidden, false);
+	finish();
+	await Promise.all([refresh, next]);
+	assert.equal(panel.mediaLoadingIndicator.hidden, true);
+	assert.ok(panel.mediaLoadRetryAt > 0);
 });

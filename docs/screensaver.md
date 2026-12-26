@@ -69,6 +69,8 @@ Use numbers for pixels or CSS strings such as `'15%'`, `56px`, or `2rem` in `pos
 | `stop-screensaver` | Return to the dashboard. |
 | `perform-action` | Run a Home Assistant action using `perform_action` and optional `target` and `data` mappings. Use a Home Assistant script for multiple steps. |
 
+When a manual change takes longer than `media_loading_indicator_delay` (250 ms by default), a spinner appears over the current item. Tap or swipe again in the same direction to cancel the pending load and skip that item. Go in the opposite direction to cancel and stay on the current item.
+
 For mouse use, set `stop_screensaver_on_mouse_move: false` so you can move the pointer to a button without dismissing the screensaver.
 
 For an invisible next-folder button across the bottom of the screen, add this button to your list:

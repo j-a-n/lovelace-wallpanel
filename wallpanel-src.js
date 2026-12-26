@@ -33,6 +33,7 @@ const defaultConfig = {
 	fade_out_time_browser_mod_popup: 1.0,
 	fade_out_time_interaction: 0.3,
 	crossfade_time: 3.0,
+	media_loading_indicator_delay: 250, // milliseconds
 	release_inactive_media: true,
 	display_time: 15.0,
 	keep_screen_on_time: 0,
@@ -156,6 +157,7 @@ const renamedConfigOptions = {
 const defaultTouchZoneWidth = 15;
 const deprecatedTouchZoneOptions = ["touch_zone_size_previous_image", "touch_zone_size_next_image"];
 let warnedAboutLegacyTouchZones = false;
+const warnedAboutLegacyMediaMethods = new Set();
 const screensaverButtonLabels = {
 	"previous-item": "Previous item",
 	"next-item": "Next item",
@@ -166,6 +168,33 @@ const screensaverButtonLabels = {
 	"perform-action": "Perform Home Assistant action"
 };
 const screensaverButtonStyles = `
+	.wallpanel-media-loading {
+		position: absolute;
+		top: 50%;
+		left: 50%;
+		transform: translate(-50%, -50%);
+		padding: 14px;
+		border-radius: 50%;
+		background: rgba(0, 0, 0, 0.6);
+		z-index: 9999;
+		pointer-events: none;
+	}
+	.wallpanel-media-loading::before {
+		content: "";
+		display: block;
+		width: 32px;
+		height: 32px;
+		border: 4px solid rgba(255, 255, 255, 0.35);
+		border-top-color: white;
+		border-radius: 50%;
+		animation: wp-loading-spin 0.8s linear infinite;
+	}
+	@keyframes wp-loading-spin {
+		to { transform: rotate(360deg); }
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.wallpanel-media-loading::before { animation: none; }
+	}
 	.wallpanel-screensaver-buttons {
 		position: absolute;
 		top: 0;
@@ -1844,7 +1873,9 @@ function initWallpanel() {
 			this.playlistCycle = 0;
 			this.skipPlaylistItem = false;
 			this.playlistStylePending = false;
-			this.deferredUserSwitchDirection = null;
+			this.mediaSwitchPromise = null;
+			this.manualMediaLoad = null;
+			this.mediaLoadingIndicatorTimer = null;
 			this.baseConfig = null;
 			this.playlistState = [];
 			this.mediaPathLists = [];
@@ -1855,7 +1886,6 @@ function initWallpanel() {
 			this.updatingMediaListPromise = null;
 			this.mediaListRetryAt = 0;
 			this.mediaListRetryTimer = null;
-			this.updatingMedia = false;
 			this.mediaLoadRetryAt = 0;
 			this.lastMediaUpdate = 0;
 			this.isPaused = false;
@@ -2064,9 +2094,9 @@ function initWallpanel() {
 			}
 			logger.debug(`Executing command "${command}"`);
 			if (command == "next") {
-				this.nextImage();
+				this.nextMedia();
 			} else if (command == "previous") {
-				this.previousImage();
+				this.previousMedia();
 			} else if (command == "pause") {
 				if (!this.isPaused) this.togglePlayPause();
 			} else if (command == "resume") {
@@ -3004,7 +3034,7 @@ function initWallpanel() {
 					}
 				}
 				// Removing src fires neither load nor error, so a load still pending on this
-				// element would never settle and updatingMedia would stay true forever.
+				// element would never settle and the switch would stay pending forever.
 				// Fail the pending load explicitly so updateMedia() can finish.
 				if (typeof mediaElement.onerror === "function") {
 					mediaElement.mediaLoadCancelled = true;
@@ -3201,6 +3231,13 @@ function initWallpanel() {
 			this.pauseIndicator.style.display = "none";
 			this.screensaverContainer.appendChild(this.pauseIndicator);
 
+			this.mediaLoadingIndicator = document.createElement("div");
+			this.mediaLoadingIndicator.className = "wallpanel-media-loading";
+			this.mediaLoadingIndicator.setAttribute("role", "status");
+			this.mediaLoadingIndicator.setAttribute("aria-label", "Loading media");
+			this.mediaLoadingIndicator.hidden = true;
+			this.screensaverContainer.appendChild(this.mediaLoadingIndicator);
+
 			this.screensaverButtonLayer = document.createElement("div");
 			this.screensaverButtonLayer.className = "wallpanel-screensaver-buttons";
 			this.screensaverContainer.appendChild(this.screensaverButtonLayer);
@@ -3326,6 +3363,8 @@ function initWallpanel() {
 		}
 
 		disconnectedCallback() {
+			this.manualMediaLoad?.controller.abort();
+			if (this.mediaLoadingIndicatorTimer) this.hideMediaLoadingIndicator();
 			if (this.afterFadeoutTimer) {
 				clearTimeout(this.afterFadeoutTimer);
 				this.afterFadeoutTimer = null;
@@ -3877,7 +3916,24 @@ function initWallpanel() {
 			this.updatingMediaListPromise = (async () => {
 				let succeeded = false;
 				try {
+					const previousList = this.mediaList;
 					await updateFunction.bind(wp)();
+					// A refresh can finish while the incoming slide is loading. Use the
+					// latest selection in the old list, even if it is still fading in.
+					if (
+						config.media_order !== "random_but_synced" &&
+						!(sourceType === "media-source" && config.media_order === "random_path")
+					) {
+						const selected = previousList[this.mediaIndex];
+						if (selected && config.media_order === "random") {
+							// Keep the shuffled sequence for surviving items, including both
+							// neighbors of the current slide. Append newly discovered items.
+							const remaining = new Set(this.mediaList);
+							const retained = previousList.filter((url) => remaining.delete(url));
+							this.mediaList = retained.concat([...remaining]);
+						}
+						this.mediaIndex = this.mediaList.indexOf(selected);
+					}
 					this.clearMediaListRetry();
 					logger.debug(`Media list from ${sourceType} is now:`, wp.mediaList);
 					succeeded = true;
@@ -3918,18 +3974,6 @@ function initWallpanel() {
 				// by the callback is not deferred as if a refresh were still in flight
 				if (succeeded && callback) {
 					callback();
-				}
-				// Replay a manual next/previous that arrived while the refresh was in flight
-				if (this.deferredUserSwitchDirection) {
-					const direction = this.deferredUserSwitchDirection;
-					this.deferredUserSwitchDirection = null;
-					if (this.screensaverRunning() && !this.updatingMedia) {
-						const prevDirection = this.mediaListDirection;
-						this.mediaListDirection = direction;
-						this.switchActiveMedia("user_action").finally(() => {
-							this.mediaListDirection = prevDirection;
-						});
-					}
 				}
 			})();
 			await this.updatingMediaListPromise;
@@ -5422,6 +5466,7 @@ function initWallpanel() {
 		}
 
 		async updateMediaFromUrl(element, url, mediaType = null, headers = null, useFetch = false) {
+			const signal = this.manualMediaLoad?.controller.signal;
 			if (mediaType && element.tagName.toLowerCase() !== mediaType) {
 				element = this.replaceMediaElement(element, mediaType);
 			} else if (
@@ -5507,7 +5552,7 @@ function initWallpanel() {
 				if (useFetch) {
 					headers = headers || {};
 					if (config.stream_load_media) {
-						const response = await fetch(url, { headers: headers });
+						const response = await fetch(url, { headers, signal });
 						if (!response.ok) {
 							throw responseError(elem, response);
 						}
@@ -5533,24 +5578,24 @@ function initWallpanel() {
 							}
 						});
 						const blob = await new Response(stream).blob();
+						if (signal?.aborted || elem.mediaLoadCancelled) return promise;
 						if (typeof elem.src === "string" && elem.src.startsWith("blob:")) {
 							URL.revokeObjectURL(elem.src);
 						}
-						if (elem.mediaLoadCancelled) return promise;
 						elem.src = URL.createObjectURL(blob);
 					} else {
-						const response = await fetch(url, { headers: headers });
+						const response = await fetch(url, { headers, signal });
 						logger.debug("Got respone", response);
 						if (!response.ok) {
 							throw responseError(elem, response);
 						}
 						// The object URL created by URL.createObjectURL() must be released
 						// using URL.revokeObjectURL() to free the associated memory again.
+						const blob = await response.blob();
+						if (signal?.aborted || elem.mediaLoadCancelled) return promise;
 						if (typeof elem.src === "string" && elem.src.startsWith("blob:")) {
 							URL.revokeObjectURL(elem.src);
 						}
-						const blob = await response.blob();
-						if (elem.mediaLoadCancelled) return promise;
 						elem.src = URL.createObjectURL(blob);
 					}
 				} else {
@@ -5585,7 +5630,7 @@ function initWallpanel() {
 					await loadMediaWithElement(currentElem);
 					return currentElem;
 				} catch (e) {
-					if (withFallback && !currentElem.mediaLoadCancelled) {
+					if (withFallback && !signal?.aborted && !currentElem.mediaLoadCancelled) {
 						return await handleFallback(currentElem, null, e);
 					} else {
 						throw e;
@@ -5602,18 +5647,18 @@ function initWallpanel() {
 			}
 		}
 
-		getNextMediaURL(updateIndex = true) {
+		getNextMediaURL(updateIndex = true, direction = this.mediaListDirection, manual = false) {
 			if (!this.mediaList.length) {
 				return null;
 			}
 			let mediaIndex;
-			if (config.media_order == "random_but_synced") {
+			if (config.media_order == "random_but_synced" && !manual) {
 				// Wall-clock derived index: every device shows the same item, and a
 				// device that reloads or joins late lands in sync immediately.
 				mediaIndex = Math.floor(Date.now() / (config.display_time * 1000)) % this.mediaList.length;
 			} else {
 				mediaIndex = this.mediaIndex;
-				if (this.mediaListDirection == "forwards") {
+				if (direction == "forwards") {
 					mediaIndex++;
 				} else {
 					mediaIndex--;
@@ -5634,10 +5679,12 @@ function initWallpanel() {
 		}
 
 		async updateMediaFromMediaSource(element) {
+			const signal = this.manualMediaLoad?.controller.signal;
 			const result = await this.hass.callWS({
 				type: "media_source/resolve_media",
 				media_content_id: element.mediaUrl
 			});
+			if (signal?.aborted) return null;
 			const matchedType = result.mime_type?.match(/^(image|video)\//);
 			const mediaType = { image: "img", video: "video" }[matchedType?.[1]] || null;
 
@@ -5670,6 +5717,7 @@ function initWallpanel() {
 		}
 
 		async updateMediaFromMediaEntity(element) {
+			const signal = this.manualMediaLoad?.controller.signal;
 			const match = element.mediaUrl.match(/^media-entity-(image|video):\/\/(.*)/);
 			if (!match) {
 				throw new Error(`Invalid URL "${element.mediaUrl}"`);
@@ -5711,6 +5759,7 @@ function initWallpanel() {
 						const el = evt.currentTarget;
 						el.removeEventListener("load", onLoad);
 						await el.updateComplete;
+						if (signal?.aborted) return;
 						const [player, video] = getHaCameraStreamPlayerAndVideo(el);
 						if (!player || !video) {
 							attempts++;
@@ -5783,10 +5832,10 @@ function initWallpanel() {
 		}
 
 		async updateMedia(element, mediaUrl) {
+			const signal = this.manualMediaLoad?.controller.signal;
 			if (!config.show_images) {
 				return;
 			}
-			this.updatingMedia = true;
 			// The inactive buffer still contains the image shown two slides ago. Hide it
 			// explicitly while its source is replaced to avoid stale-frame compositor flashes.
 			element.style.visibility = "hidden";
@@ -5837,6 +5886,7 @@ function initWallpanel() {
 					element = await this.updateMediaFromOtherSrc(element);
 				}
 
+				if (signal?.aborted) return null;
 				if (element) {
 					element.style.visibility = "visible";
 
@@ -5865,6 +5915,7 @@ function initWallpanel() {
 							}
 						});
 					}
+					if (signal?.aborted) return null;
 					if (config.image_background === "image") {
 						this.loadBackgroundImage(element);
 					}
@@ -5878,12 +5929,11 @@ function initWallpanel() {
 					}
 				}
 			} catch (error) {
+				if (signal?.aborted) return null;
 				// Keep the active media visible when the inactive buffer cannot be loaded.
 				// The timer will retry with the next media item after a short delay.
 				logger.error(`Failed to update media from ${element.mediaUrl}:`, error);
 				return null;
-			} finally {
-				this.updatingMedia = false;
 			}
 			return element;
 		}
@@ -6044,7 +6094,100 @@ function initWallpanel() {
 			});
 		}
 
-		async switchActiveMedia(eventType) {
+		async switchActiveMedia(eventType, direction = this.mediaListDirection, changeDirection = false) {
+			if (eventType !== "user_action" && eventType !== "next_folder") {
+				return this.runMediaSwitch(eventType, direction);
+			}
+
+			// Start at input time, including any wait for a list refresh or automatic switch.
+			const delay = Number(config.media_loading_indicator_delay);
+			const delayMs = Number.isFinite(delay) && delay >= 0 ? delay : 250;
+			clearTimeout(this.mediaLoadingIndicatorTimer);
+			const timer = setTimeout(() => {
+				this.mediaLoadingIndicator.hidden = false;
+			}, delayMs);
+			this.mediaLoadingIndicatorTimer = timer;
+			try {
+				await this.runMediaSwitch(eventType, direction, changeDirection);
+			} finally {
+				// A newer gesture owns the indicator until its own switch finishes.
+				if (this.mediaLoadingIndicatorTimer === timer) this.hideMediaLoadingIndicator();
+			}
+		}
+
+		hideMediaLoadingIndicator() {
+			clearTimeout(this.mediaLoadingIndicatorTimer);
+			this.mediaLoadingIndicatorTimer = null;
+			this.mediaLoadingIndicator.hidden = true;
+		}
+
+		async runMediaSwitch(eventType, direction, changeDirection) {
+			let visibleSelection;
+			if (eventType === "user_action") {
+				const sessionId = this.screensaverSessionId;
+				while (this.mediaSwitchPromise || this.updatingMediaListPromise) {
+					const pending = this.manualMediaLoad;
+					if (pending && !pending.controller.signal.aborted) {
+						pending.controller.abort();
+						if (pending.direction && pending.direction !== direction) {
+							// Reverse the selection without reloading the still visible slide.
+							await this.mediaSwitchPromise;
+							if (this.screensaverSessionId !== sessionId || !this.screensaverRunning()) return;
+							this.restoreMediaSelection(pending.visibleSelection);
+							if (changeDirection) this.mediaListDirection = direction;
+							return;
+						}
+						// Keep the pending position so the next step skips the cancelled item.
+						visibleSelection = pending.visibleSelection;
+					}
+					await (this.mediaSwitchPromise || this.updatingMediaListPromise);
+					if (this.screensaverSessionId !== sessionId || !this.screensaverRunning()) return;
+				}
+				if (changeDirection) this.mediaListDirection = direction;
+			}
+			if (this.mediaSwitchPromise) return;
+			if (eventType === "user_action" || eventType === "next_folder") {
+				this.manualMediaLoad = {
+					controller: new AbortController(),
+					direction: eventType === "user_action" ? direction : null,
+					visibleSelection: visibleSelection ?? {
+						playlistIndex: this.playlistIndex,
+						playlistCycle: this.playlistCycle,
+						mediaUrl: this.mediaList[this.mediaIndex],
+						mediaIndex: this.mediaIndex,
+						mediaPath: this.currentMediaPath
+					}
+				};
+			}
+			try {
+				this.mediaSwitchPromise = this.loadNextMedia(eventType, direction);
+				await this.mediaSwitchPromise;
+			} finally {
+				this.manualMediaLoad = null;
+				this.mediaSwitchPromise = null;
+			}
+		}
+
+		restoreMediaSelection(previous) {
+			if (this.playlistIndex !== previous.playlistIndex) {
+				this.applyPlaylistItem(previous.playlistIndex, true);
+				this.playlistStylePending = false;
+			}
+			this.playlistCycle = previous.playlistCycle;
+			if (previous.mediaPath && this.currentMediaPath !== previous.mediaPath) {
+				this.mediaPathQueue.unshift(this.currentMediaPath);
+				this.currentMediaPath = previous.mediaPath;
+				this.updateRandomPathMediaLists(this.mediaPathLists);
+			}
+			const index = this.mediaList.indexOf(previous.mediaUrl);
+			this.mediaIndex = index >= 0 ? index : Math.min(previous.mediaIndex, this.mediaList.length - 1);
+			this.lastMediaUpdate = Date.now();
+			this.mediaLoadRetryAt = 0;
+			this.restartProgressBarAnimation();
+		}
+
+		async loadNextMedia(eventType, direction) {
+			const signal = this.manualMediaLoad?.controller.signal;
 			const nextFolder = eventType === "next_folder";
 			if (nextFolder) {
 				if (config.media_order !== "random_path" || mediaSourceType() !== "media-source") return;
@@ -6054,6 +6197,7 @@ function initWallpanel() {
 					const playlistIndex = this.playlistIndex;
 					await this.updatingMediaListPromise;
 					if (
+						signal?.aborted ||
 						this.screensaverSessionId !== sessionId ||
 						this.playlistIndex !== playlistIndex ||
 						config.image_url !== imageUrl ||
@@ -6065,180 +6209,183 @@ function initWallpanel() {
 				}
 				if (!this.screensaverRunning() || this.mediaPathLists.length < 2) return;
 			}
-			if (this.updatingMedia) {
-				logger.debug("Already switching media");
+			if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start" && !nextFolder) {
+				// Timed switches retry on the next tick after the refresh.
 				return;
 			}
-			// Hold the lock across the entire switch (including any awaited list refresh) so
-			// concurrent callers (e.g. a reconfigure callback) cannot race on the same media buffer.
-			this.updatingMedia = true;
-			try {
-				if (this.afterFadeoutTimer) {
-					clearTimeout(this.afterFadeoutTimer);
-					this.afterFadeoutTimer = null;
-				}
 
-				if (this.isPlaylistActive() && this.updatingMediaList && eventType !== "start" && !nextFolder) {
-					// A list refresh for the current item is in flight; advancing now would let its
-					// result overwrite the next item's media list. Timed switches retry on the next tick;
-					// a manual next/previous is queued and replayed once the refresh completes.
-					if (eventType === "user_action") {
-						this.deferredUserSwitchDirection = this.mediaListDirection;
-						logger.debug("Media list update in progress, queueing manual playlist switch");
-					} else {
-						logger.debug("Media list update in progress, deferring playlist advance");
-					}
-					return;
-				}
+			const playlistIndexBefore = this.playlistIndex;
+			let mediaUrl;
+			if (nextFolder) {
+				if (!this.selectNextMediaPath()) return;
+				this.mediaIndex = 0;
+				mediaUrl = this.mediaList[0];
+			} else if (this.isPlaylistActive()) {
+				if (eventType === "start") {
+					this.skipPlaylistItem = false;
+					this.applyPlaylistItem(this.playlistIndex, Boolean(this.mediaList && this.mediaList.length > 0));
+					this.playlistCycle = 1;
+				} else if (eventType === "entity_update" || eventType === "reconfigure") {
+					// An entity state change or a configuration reload refreshes the current item
+					// and must not consume a playlist cycle
+				} else {
+					const currentItem = this.getCurrentPlaylistItem();
+					const targetCycles = Math.max(1, parseInt(currentItem?.cycles, 10) || 1);
+					const forceAdvance = this.skipPlaylistItem;
+					this.skipPlaylistItem = false;
 
-				const playlistIndexBefore = this.playlistIndex;
-				let mediaUrl;
-				if (nextFolder) {
-					if (!this.selectNextMediaPath()) return;
-					this.mediaIndex = 0;
-					mediaUrl = this.mediaList[0];
-				} else if (this.isPlaylistActive()) {
-					if (eventType === "start") {
-						this.skipPlaylistItem = false;
-						this.applyPlaylistItem(this.playlistIndex, Boolean(this.mediaList && this.mediaList.length > 0));
-						this.playlistCycle = 1;
-					} else if (eventType === "entity_update" || eventType === "reconfigure") {
-						// An entity state change or a configuration reload refreshes the current item
-						// and must not consume a playlist cycle
-					} else {
-						const currentItem = this.getCurrentPlaylistItem();
-						const targetCycles = Math.max(1, parseInt(currentItem?.cycles, 10) || 1);
-						const forceAdvance = this.skipPlaylistItem;
-						this.skipPlaylistItem = false;
-
-						if (this.mediaListDirection === "backwards") {
-							if (!forceAdvance && this.playlistCycle > 1) {
-								this.playlistCycle--;
-							} else {
-								const prevIndex = (this.playlistIndex - 1 + config.playlist.length) % config.playlist.length;
-								this.applyPlaylistItem(prevIndex, true);
-								const newItem = this.getCurrentPlaylistItem();
-								this.playlistCycle = Math.max(1, parseInt(newItem?.cycles, 10) || 1);
-							}
+					if (direction === "backwards") {
+						if (!forceAdvance && this.playlistCycle > 1) {
+							this.playlistCycle--;
 						} else {
-							if (!forceAdvance && this.playlistCycle < targetCycles) {
-								this.playlistCycle++;
-							} else {
-								const nextIndex = (this.playlistIndex + 1) % config.playlist.length;
-								this.applyPlaylistItem(nextIndex, true);
-								this.playlistCycle = 1;
-							}
+							const prevIndex = (this.playlistIndex - 1 + config.playlist.length) % config.playlist.length;
+							this.applyPlaylistItem(prevIndex, true);
+							const newItem = this.getCurrentPlaylistItem();
+							this.playlistCycle = Math.max(1, parseInt(newItem?.cycles, 10) || 1);
 						}
-					}
-
-					if (!config.show_images) {
-						return;
-					}
-
-					if (!this.mediaList || !this.mediaList.length) {
-						await this.updateMediaList(null, true);
-					}
-				} else if (!config.show_images) {
-					return;
-				}
-
-				// True when this call moved the playlist to a different item; the new item must be shown
-				// even if the shared "unchanged" shortcuts below would otherwise skip loading.
-				const playlistItemChanged = this.isPlaylistActive() && this.playlistIndex !== playlistIndexBefore;
-				const sourceType = mediaSourceType();
-				if (sourceType.startsWith("media-entity")) {
-					const mediaEntity = config.image_url.replace(/^media-entity-(image|video):\/\//, "");
-					const entity = this.hass.states[mediaEntity];
-					if (!entity) {
-						logger.error(`Media entity "${mediaEntity}" not available`);
-						this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
-						if (this.isPlaylistActive() && eventType !== "entity_update") {
-							this.skipCurrentPlaylistItem();
-						}
-						return;
-					}
-
-					if (mediaEntityState != entity.state) {
-						logger.debug(`Media entity ${mediaEntity} state has changed`);
-					} else if (eventType == "entity_update") {
-						return;
-					} else if (eventType == "start" || eventType == "user_action" || playlistItemChanged) {
-						logger.debug(`Media entity ${mediaEntity} state unchanged, but eventType = ${eventType}`);
-					} else if (config.media_entity_load_unchanged) {
-						logger.debug(`Media entity ${mediaEntity} state unchanged, but media_entity_load_unchanged = true`);
 					} else {
-						this.mediaLoadRetryAt = 0;
-						this.lastMediaUpdate = Date.now();
-						if (this.isPaused) {
-							this.mediaTimeElapsedBeforePause = 0;
+						if (!forceAdvance && this.playlistCycle < targetCycles) {
+							this.playlistCycle++;
+						} else {
+							const nextIndex = (this.playlistIndex + 1) % config.playlist.length;
+							this.applyPlaylistItem(nextIndex, true);
+							this.playlistCycle = 1;
 						}
-						this.restartProgressBarAnimation();
-						return;
-					}
-					mediaEntityState = entity.state;
-				}
-
-				// In a playlist, entity state changes refresh the image without restarting the display
-				// timer; otherwise a frequently updating entity would hold the playlist on its item.
-				const keepDisplayTimer = this.isPlaylistActive() && eventType === "entity_update";
-				if (!keepDisplayTimer) {
-					this.lastMediaUpdate = Date.now();
-					if (this.isPaused) {
-						this.mediaTimeElapsedBeforePause = 0;
-					}
-				}
-				let crossfadeMillis = 0;
-				if (eventType != "start") {
-					if (config.crossfade_time > 0) {
-						crossfadeMillis = Math.round(config.crossfade_time * 1000);
-					}
-					if ((eventType == "user_action" || nextFolder) && crossfadeMillis > 250) {
-						crossfadeMillis = 250;
 					}
 				}
 
-				const activeElement = this.getActiveMediaElement();
-				if (
-					(sourceType === "iframe" || sourceType === "embed") &&
-					!config.iframe_load_unchanged &&
-					this.getNextMediaURL(false) == activeElement.mediaUrl
-				) {
-					this.mediaLoadRetryAt = 0;
-					this.applyPendingPlaylistStyle();
-					this.updateInfoContainerVisibility(crossfadeMillis);
-					if (activeElement.tagName.toLowerCase() === "iframe") {
-						activeElement.style.pointerEvents = config.iframe_interaction ? "auto" : "none";
-					}
-					this.restartProgressBarAnimation();
+				if (!config.show_images) {
 					return;
 				}
 
-				const screensaverSessionId = this.screensaverSessionId;
-				const updateElement = this.getInactiveMediaElement();
-				const element = await this.updateMedia(updateElement, mediaUrl);
-				if (!this.screensaverRunning() || this.screensaverSessionId !== screensaverSessionId) {
-					if (element) {
-						this.releaseMediaElement(element);
-					}
-					if (this.screensaverRunning()) {
-						this.mediaLoadRetryAt = Date.now();
-					}
-					return;
+				if (!this.mediaList || !this.mediaList.length) {
+					await this.updateMediaList(null, true);
+					if (signal?.aborted) return;
 				}
-				if (!element) {
+			} else if (!config.show_images) {
+				return;
+			}
+
+			// True when this call moved the playlist to a different item; the new item must be shown
+			// even if the shared "unchanged" shortcuts below would otherwise skip loading.
+			const playlistItemChanged = this.isPlaylistActive() && this.playlistIndex !== playlistIndexBefore;
+			const sourceType = mediaSourceType();
+			if (sourceType.startsWith("media-entity")) {
+				const mediaEntity = config.image_url.replace(/^media-entity-(image|video):\/\//, "");
+				const entity = this.hass.states[mediaEntity];
+				if (!entity) {
+					logger.error(`Media entity "${mediaEntity}" not available`);
 					this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
-					if (this.isPlaylistActive()) {
-						// Do not revert to the previous item: that would retry the failing item forever.
-						// Exhaust the current item's cycles so the next retry advances to the next item.
+					if (this.isPlaylistActive() && eventType !== "entity_update") {
 						this.skipCurrentPlaylistItem();
 					}
 					return;
 				}
-				this.mediaLoadRetryAt = 0;
-				this._switchActiveMedia(element, crossfadeMillis, keepDisplayTimer);
-			} finally {
-				this.updatingMedia = false;
+
+				if (mediaEntityState != entity.state) {
+					logger.debug(`Media entity ${mediaEntity} state has changed`);
+				} else if (eventType == "entity_update") {
+					return;
+				} else if (eventType == "start" || eventType == "user_action" || playlistItemChanged) {
+					logger.debug(`Media entity ${mediaEntity} state unchanged, but eventType = ${eventType}`);
+				} else if (config.media_entity_load_unchanged) {
+					logger.debug(`Media entity ${mediaEntity} state unchanged, but media_entity_load_unchanged = true`);
+				} else {
+					this.mediaLoadRetryAt = 0;
+					this.lastMediaUpdate = Date.now();
+					if (this.isPaused) {
+						this.mediaTimeElapsedBeforePause = 0;
+					}
+					this.restartProgressBarAnimation();
+					return;
+				}
+				mediaEntityState = entity.state;
 			}
+
+			// In a playlist, entity state changes refresh the image without restarting the display
+			// timer; otherwise a frequently updating entity would hold the playlist on its item.
+			const keepDisplayTimer = this.isPlaylistActive() && eventType === "entity_update";
+			if (!keepDisplayTimer) {
+				this.lastMediaUpdate = Date.now();
+				if (this.isPaused) {
+					this.mediaTimeElapsedBeforePause = 0;
+				}
+			}
+			let crossfadeMillis = 0;
+			if (eventType != "start") {
+				if (config.crossfade_time > 0) {
+					crossfadeMillis = Math.round(config.crossfade_time * 1000);
+				}
+				if ((eventType == "user_action" || nextFolder) && crossfadeMillis > 250) {
+					crossfadeMillis = 250;
+				}
+			}
+
+			const activeElement = this.getActiveMediaElement();
+			if (
+				(sourceType === "iframe" || sourceType === "embed") &&
+				!config.iframe_load_unchanged &&
+				this.getNextMediaURL(false, direction, eventType === "user_action") == activeElement.mediaUrl
+			) {
+				this.mediaLoadRetryAt = 0;
+				this.applyPendingPlaylistStyle();
+				this.updateInfoContainerVisibility(crossfadeMillis);
+				if (activeElement.tagName.toLowerCase() === "iframe") {
+					activeElement.style.pointerEvents = config.iframe_interaction ? "auto" : "none";
+				}
+				this.restartProgressBarAnimation();
+				return;
+			}
+
+			const screensaverSessionId = this.screensaverSessionId;
+			const updateElement = this.getInactiveMediaElement();
+			if (this.afterFadeoutTimer) {
+				// Finish the outgoing fade before reusing its image and background.
+				clearTimeout(this.afterFadeoutTimer);
+				this.afterFadeoutTimer = null;
+				const container = updateElement === this.imageOne ? this.imageOneContainer : this.imageTwoContainer;
+				container.style.transition = "none";
+				this.finishMediaFadeout(updateElement);
+			}
+			if (eventType === "user_action" && config.show_images) {
+				mediaUrl = this.getNextMediaURL(true, direction, true);
+			}
+			const loading = this.updateMedia(updateElement, mediaUrl);
+			let element;
+			if (signal) {
+				// HA resolution and camera streams can still be waiting on an event.
+				// Release the actual buffer, which may have changed from img to video.
+				const cancelled = new Promise((resolve) => {
+					signal.onabort = () => {
+						this.releaseMediaElement(this.getInactiveMediaElement());
+						resolve(null);
+					};
+				});
+				element = await Promise.race([loading, cancelled]);
+				if (signal.aborted) return;
+			} else {
+				element = await loading;
+			}
+			if (!this.screensaverRunning() || this.screensaverSessionId !== screensaverSessionId) {
+				if (element) {
+					this.releaseMediaElement(element);
+				}
+				if (this.screensaverRunning()) {
+					this.mediaLoadRetryAt = Date.now();
+				}
+				return;
+			}
+			if (!element) {
+				this.mediaLoadRetryAt = Date.now() + mediaLoadRetryDelay;
+				if (this.isPlaylistActive()) {
+					// Do not revert to the previous item: that would retry the failing item forever.
+					// Exhaust the current item's cycles so the next retry advances to the next item.
+					this.skipCurrentPlaylistItem();
+				}
+				return;
+			}
+			this.mediaLoadRetryAt = 0;
+			this._switchActiveMedia(element, crossfadeMillis, keepDisplayTimer);
 		}
 
 		_switchActiveMedia(newElement, crossfadeMillis = null, keepDisplayTimer = false) {
@@ -6247,7 +6394,7 @@ function initWallpanel() {
 			if (!keepDisplayTimer) {
 				this.lastMediaUpdate = Date.now();
 				if (this.isPaused) {
-					// Case of calls to nextImage()/previousImage() when slideshow is paused.
+					// Manual navigation can also occur while the slideshow is paused.
 					// Preserve paused state.
 					this.mediaTimeElapsedBeforePause = 0;
 				}
@@ -6452,6 +6599,8 @@ function initWallpanel() {
 		// API for use with Browser Mod.
 		stopScreensaver(fadeOutTime = 0.0) {
 			logger.debug("Stop screensaver");
+			this.manualMediaLoad?.controller.abort();
+			if (this.mediaLoadingIndicatorTimer) this.hideMediaLoadingIndicator();
 
 			if (this.afterFadeoutTimer) {
 				clearTimeout(this.afterFadeoutTimer);
@@ -6551,7 +6700,7 @@ function initWallpanel() {
 					displayTimeElapsed = now - this.lastMediaUpdate >= this.getDisplayTime() * 1000;
 				}
 				const switchMedia = this.mediaLoadRetryAt > 0 ? now >= this.mediaLoadRetryAt : displayTimeElapsed;
-				if (!this.isPaused && !this.updatingMedia && switchMedia) {
+				if (!this.isPaused && !this.mediaSwitchPromise && switchMedia) {
 					this.switchActiveMedia("display_time_elapsed");
 				}
 				if (this.isMediaListUpdateDue(now)) {
@@ -6560,13 +6709,13 @@ function initWallpanel() {
 				if (this.imageOneContainer.style.visibility != "visible") {
 					this.imageOneContainer.style.visibility = "visible";
 				}
-				if (this.imageOne.style.visibility != "visible") {
+				if (!this.mediaSwitchPromise && this.imageOne.style.visibility != "visible") {
 					this.imageOne.style.visibility = "visible";
 				}
 				if (this.imageTwoContainer.style.visibility != "visible") {
 					this.imageTwoContainer.style.visibility = "visible";
 				}
-				if (this.imageTwo.style.visibility != "visible") {
+				if (!this.mediaSwitchPromise && this.imageTwo.style.visibility != "visible") {
 					this.imageTwo.style.visibility = "visible";
 				}
 			} else {
@@ -6649,44 +6798,33 @@ function initWallpanel() {
 		}
 
 		switchMediaDirection(direction) {
-			if (this.updatingMedia) {
-				logger.debug("Already switching media");
-				return;
-			}
-			this.mediaListDirection = direction;
-			return this.switchActiveMedia("user_action");
+			return this.switchActiveMedia("user_action", direction, true);
 		}
 
 		// API for use with Browser Mod.
-		async nextImage() {
-			if (this.updatingMedia) {
-				logger.debug("Already switching media");
-				return;
-			}
-			logger.debug("Next image");
-			const prevDirection = this.mediaListDirection;
-			this.mediaListDirection = "forwards";
-			try {
-				await this.switchActiveMedia("user_action");
-			} finally {
-				this.mediaListDirection = prevDirection;
-			}
+		nextMedia() {
+			return this.switchActiveMedia("user_action", "forwards");
 		}
 
-		// API for use with Browser Mod.
-		async previousImage() {
-			if (this.updatingMedia) {
-				logger.debug("Already switching media");
-				return;
+		previousMedia() {
+			return this.switchActiveMedia("user_action", "backwards");
+		}
+
+		// Keep existing Browser Mod automations working during migration.
+		nextImage() {
+			if (!warnedAboutLegacyMediaMethods.has("nextImage")) {
+				warnedAboutLegacyMediaMethods.add("nextImage");
+				logger.warn("WallPanel: nextImage() is deprecated. Use nextMedia() instead.");
 			}
-			logger.debug("Previous image");
-			const prevDirection = this.mediaListDirection;
-			this.mediaListDirection = "backwards";
-			try {
-				await this.switchActiveMedia("user_action");
-			} finally {
-				this.mediaListDirection = prevDirection;
+			return this.nextMedia();
+		}
+
+		previousImage() {
+			if (!warnedAboutLegacyMediaMethods.has("previousImage")) {
+				warnedAboutLegacyMediaMethods.add("previousImage");
+				logger.warn("WallPanel: previousImage() is deprecated. Use previousMedia() instead.");
 			}
+			return this.previousMedia();
 		}
 
 		// API for use with Browser Mod.
@@ -7096,9 +7234,9 @@ function initWallpanel() {
 						if (action.change_playback_direction === true) {
 							await this.switchMediaDirection(action.action === "next-item" ? "forwards" : "backwards");
 						} else if (action.action === "next-item") {
-							await this.nextImage();
+							await this.nextMedia();
 						} else {
-							await this.previousImage();
+							await this.previousMedia();
 						}
 						break;
 					case "next-folder":
