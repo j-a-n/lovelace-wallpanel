@@ -35,6 +35,7 @@ const configure = new Function(
 	"elHass",
 	`${source.slice(source.indexOf("const defaultConfig"), source.indexOf("let dashboardConfig"))}
 	let config = {}, dashboardConfig = {}, wallpanel, userId, userDisplayname, configEntityValue;
+	let profileEntityState = null, profileEntityStateChanged = false;
 	const isObject = value => value && typeof value === "object" && !Array.isArray(value);
 	const mediaSourceType = () => "url";
 	${source.slice(source.indexOf("function mergeConfig("), source.indexOf("function getActiveBrowserModPopups("))}
