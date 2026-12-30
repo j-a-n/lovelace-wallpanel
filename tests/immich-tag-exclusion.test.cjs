@@ -246,6 +246,25 @@ test("maps Immich exifInfo to standard EXIF and location tags while preserving c
 	assert.equal(info.GPSLongitudeRef, "E");
 });
 
+test("shows Immich photos with the local time of the place where they were taken", async () => {
+	const photo = {
+		...asset("photo1"),
+		// 20:30 in New York
+		localDateTime: "2023-08-15T20:30:00.000Z",
+		exifInfo: { dateTimeOriginal: "2023-08-16T00:30:00+00:00", timeZone: "America/New_York" }
+	};
+	const undated = {
+		...asset("photo2"),
+		localDateTime: "2023-08-15T20:30:00.000Z",
+		exifInfo: { dateTimeOriginal: null }
+	};
+	const result = await playlist({ key: { assets: [photo, undated] } }, { immich_exclude_tag_names: [] });
+	const [info, undatedInfo] = [...result.cache.values()];
+	assert.equal(info.DateTimeOriginal, "2023-08-15T20:30:00.000");
+	assert.equal(info.dateTimeOriginal, "2023-08-16T00:30:00+00:00");
+	assert.equal(undatedInfo.DateTimeOriginal, undefined);
+});
+
 test("passes immich_taken_after and immich_taken_before to metadata search", async () => {
 	const result = await playlist(
 		{ key: { assets: [asset("keep")] } },

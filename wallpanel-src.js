@@ -5016,10 +5016,16 @@ function initWallpanel() {
 				return dimensions.width >= dimensions.height ? "landscape" : "portrait";
 			}
 
-			function mapImmichExifToWallpanel(exifInfo) {
+			function mapImmichExifToWallpanel(exifInfo, localDateTime = null) {
 				if (!exifInfo) return {};
 				const mapped = { ...exifInfo };
-				if (exifInfo.dateTimeOriginal) mapped.DateTimeOriginal = exifInfo.dateTimeOriginal;
+				if (exifInfo.dateTimeOriginal) {
+					// dateTimeOriginal is a UTC timestamp. localDateTime is the time at the place where the photo was taken,
+					// marked as UTC. Without the zone it is displayed unchanged, like DateTimeOriginal from EXIF data.
+					mapped.DateTimeOriginal = localDateTime
+						? localDateTime.replace(/(Z|[+-]\d\d:?\d\d)$/i, "")
+						: exifInfo.dateTimeOriginal;
+				}
 				if (exifInfo.make) mapped.Make = exifInfo.make;
 				if (exifInfo.model) mapped.Model = exifInfo.model;
 				if (exifInfo.fNumber) mapped.FNumber = exifInfo.fNumber;
@@ -5209,7 +5215,7 @@ function initWallpanel() {
 					}
 					urls.push(url);
 
-					const info = mapImmichExifToWallpanel(asset.exifInfo);
+					const info = mapImmichExifToWallpanel(asset.exifInfo, asset.localDateTime);
 					info["immichApiKey"] = apiKey;
 					info["mediaType"] = assetType;
 					info["image"] = {
