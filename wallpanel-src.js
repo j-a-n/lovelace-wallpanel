@@ -3191,8 +3191,6 @@ function initWallpanel() {
 				this.timerInterval = setInterval(this.timer.bind(this), 1000);
 			}
 
-			this.subscribeEntityStates();
-
 			this.debugBox = document.createElement("div");
 			this.debugBox.id = "wallpanel-debug-box";
 
@@ -3403,6 +3401,9 @@ function initWallpanel() {
 				});
 				this.infoBoxResizeObserver.observe(this.infoBoxContent);
 			}
+
+			// The initial states callback can start the screensaver synchronously.
+			this.subscribeEntityStates();
 
 			// Correct possibly incorrect entity state
 			this.setScreensaverEntityState();
