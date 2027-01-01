@@ -3876,6 +3876,10 @@ function initWallpanel() {
 							if (!options) {
 								options = { year: "numeric", month: "2-digit", day: "2-digit" };
 							}
+							if (mediaInfo.localDateTime && /^\s*(DateTimeOriginal|localDateTime)\s*$/.test(tag)) {
+								// Capture time from Immich, see mapImmichExifToWallpanel
+								options.timeZone = "UTC";
+							}
 							val = date.toLocaleDateString((elHass.hass || elHass.__hass).locale.language, options);
 						}
 						if (typeof val === "object") {
@@ -5064,10 +5068,15 @@ function initWallpanel() {
 				return dimensions.width >= dimensions.height ? "landscape" : "portrait";
 			}
 
-			function mapImmichExifToWallpanel(exifInfo) {
+			function mapImmichExifToWallpanel(exifInfo, localDateTime = null) {
 				if (!exifInfo) return {};
 				const mapped = { ...exifInfo };
-				if (exifInfo.dateTimeOriginal) mapped.DateTimeOriginal = exifInfo.dateTimeOriginal;
+				if (exifInfo.dateTimeOriginal) {
+					// dateTimeOriginal is a UTC timestamp. localDateTime is the time at the place where the photo was taken,
+					// marked as UTC, so it has to be formatted in UTC to be displayed unchanged.
+					mapped.DateTimeOriginal = localDateTime || exifInfo.dateTimeOriginal;
+					if (localDateTime) mapped.localDateTime = localDateTime;
+				}
 				if (exifInfo.make) mapped.Make = exifInfo.make;
 				if (exifInfo.model) mapped.Model = exifInfo.model;
 				if (exifInfo.fNumber) mapped.FNumber = exifInfo.fNumber;
@@ -5257,7 +5266,7 @@ function initWallpanel() {
 					}
 					urls.push(url);
 
-					const info = mapImmichExifToWallpanel(asset.exifInfo);
+					const info = mapImmichExifToWallpanel(asset.exifInfo, asset.localDateTime);
 					info["immichApiKey"] = apiKey;
 					info["mediaType"] = assetType;
 					info["image"] = {

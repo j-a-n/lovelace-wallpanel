@@ -16,6 +16,37 @@ const makeUpdate = new Function(
 	`return ({${source.slice(start, end)}}).updateMediaListFromImmichAPI;`
 );
 
+const captionStart = source.indexOf("\t\tsetMediaDataInfo(mediaElement = null) {");
+const captionEnd = source.indexOf("\t\tclearMediaListRetry() {", captionStart);
+assert.ok(captionStart >= 0 && captionEnd > captionStart, "Media info method must be present");
+const makeCaption = new Function(
+	"config",
+	"logger",
+	"mediaInfoCache",
+	"mediaSourceType",
+	"elHass",
+	`return ({${source.slice(captionStart, captionEnd)}}).setMediaDataInfo;`
+);
+
+function caption(cache, url, template) {
+	const element = () => ({ style: {}, innerHTML: "" });
+	const wp = {
+		imageOne: { infoCacheUrl: url, mediaUrl: url },
+		imageTwo: {},
+		imageOneInfo: element(),
+		imageTwoInfo: element(),
+		imageOneInfoContainer: element(),
+		imageTwoInfoContainer: element(),
+		mediaIndex: 0,
+		mediaList: [url],
+		fetchAddressData() {}
+	};
+	const config = { show_image_info: true, image_info_template: template, image_url: "immich+https://example.test/api" };
+	const elHass = { hass: { locale: { language: "en-GB" } } };
+	makeCaption(config, { debug() {} }, cache, () => "immich-api", elHass).call(wp, wp.imageOne);
+	return wp.imageOneInfo.innerHTML;
+}
+
 const tag = (id, value) => ({ id, value, name: value.split("/").at(-1) });
 const asset = (id, ownerId = "owner") => ({
 	id,
@@ -244,6 +275,53 @@ test("maps Immich exifInfo to standard EXIF and location tags while preserving c
 	assert.equal(info.GPSLatitudeRef, "S");
 	assert.deepEqual(info.GPSLongitude, [151.2093]);
 	assert.equal(info.GPSLongitudeRef, "E");
+});
+
+test("shows Immich photos with the local time of the place where they were taken", async () => {
+	const photo = {
+		...asset("photo1"),
+		// 20:30 in New York
+		localDateTime: "2023-08-15T20:30:00.000Z",
+		exifInfo: { dateTimeOriginal: "2023-08-16T00:30:00+00:00", timeZone: "America/New_York" }
+	};
+	const undated = {
+		...asset("photo2"),
+		localDateTime: "2023-08-15T20:30:00.000Z",
+		exifInfo: { dateTimeOriginal: null }
+	};
+	const result = await playlist({ key: { assets: [photo, undated] } }, { immich_exclude_tag_names: [] });
+	const [info, undatedInfo] = [...result.cache.values()];
+	assert.equal(info.DateTimeOriginal, "2023-08-15T20:30:00.000Z");
+	assert.equal(info.dateTimeOriginal, "2023-08-16T00:30:00+00:00");
+	assert.equal(undatedInfo.DateTimeOriginal, undefined);
+});
+
+test("does not shift the caption of Immich photos to the time zone of the panel", async (t) => {
+	const panelZone = process.env.TZ;
+	t.after(() => {
+		if (panelZone === undefined) delete process.env.TZ;
+		else process.env.TZ = panelZone;
+	});
+	const photo = {
+		...asset("photo1"),
+		// 02:30 in New York. This time does not exist in Berlin, where the clocks moved forward that night.
+		localDateTime: "2026-03-29T02:30:00.000Z",
+		exifInfo: { dateTimeOriginal: "2026-03-29T06:30:00+00:00", timeZone: "America/New_York" }
+	};
+	const { cache } = await playlist({ key: { assets: [photo] } }, { immich_exclude_tag_names: [] });
+	const [url] = cache.keys();
+	const time = "!options=hour:2-digit,minute:2-digit";
+	for (const [zone, original] of [
+		["Europe/Berlin", "08:30"],
+		["America/Los_Angeles", "23:30"],
+		["Pacific/Auckland", "19:30"]
+	]) {
+		process.env.TZ = zone;
+		assert.match(caption(cache, url, `\${DateTimeOriginal${time}}`), /\b02:30$/, zone);
+		assert.equal(caption(cache, url, "${DateTimeOriginal}"), "29/03/2026", zone);
+		// The UTC timestamp keeps its own tag
+		assert.match(caption(cache, url, `\${dateTimeOriginal${time}}`), new RegExp(`\\b${original}$`), zone);
+	}
 });
 
 test("passes immich_taken_after and immich_taken_before to metadata search", async () => {
