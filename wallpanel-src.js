@@ -1934,6 +1934,50 @@ function initWallpanel() {
 			wallpanelContainer.hass = this.__hass;
 		}
 
+		// Since Home Assistant 2027.1, provideHass no longer sets a new `hass` object when an entity state changes.
+		// The frontend provides the states through its "states" context instead. Older versions don't answer this request
+		// and keep setting a new `hass` object on every state change.
+		subscribeEntityStates() {
+			if (this.entityStatesSubscription) {
+				return;
+			}
+			const subscription = { active: true, unsubscribe: null };
+			this.entityStatesSubscription = subscription;
+			const request = new Event("context-request", { bubbles: true, composed: true });
+			request.context = "states";
+			request.contextTarget = this;
+			request.subscribe = true;
+			request.callback = (states, unsubscribe) => {
+				if (!subscription.active) {
+					if (unsubscribe) unsubscribe();
+					return;
+				}
+				if (subscription.unsubscribe && subscription.unsubscribe !== unsubscribe) {
+					subscription.unsubscribe();
+				}
+				subscription.unsubscribe = unsubscribe;
+				// Skip states the current `hass` already holds, as on older versions where provideHass set it.
+				const current = this.__hass && Object.getOwnPropertyDescriptor(this.__hass, "states");
+				if (!states || !current || current.value === states) {
+					return;
+				}
+				this.hass = { ...this.__hass, states: states };
+			};
+			this.dispatchEvent(request);
+		}
+
+		unsubscribeEntityStates() {
+			const subscription = this.entityStatesSubscription;
+			if (!subscription) {
+				return;
+			}
+			this.entityStatesSubscription = null;
+			subscription.active = false;
+			if (subscription.unsubscribe) {
+				subscription.unsubscribe();
+			}
+		}
+
 		// Whenever the state changes, a new `hass` object is set.
 		set hass(hass) {
 			logger.debug("Update hass");
@@ -3147,6 +3191,8 @@ function initWallpanel() {
 				this.timerInterval = setInterval(this.timer.bind(this), 1000);
 			}
 
+			this.subscribeEntityStates();
+
 			this.debugBox = document.createElement("div");
 			this.debugBox.id = "wallpanel-debug-box";
 
@@ -3363,6 +3409,7 @@ function initWallpanel() {
 		}
 
 		disconnectedCallback() {
+			this.unsubscribeEntityStates();
 			this.manualMediaLoad?.controller.abort();
 			if (this.mediaLoadingIndicatorTimer) this.hideMediaLoadingIndicator();
 			if (this.afterFadeoutTimer) {
