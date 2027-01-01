@@ -3828,6 +3828,10 @@ function initWallpanel() {
 							if (!options) {
 								options = { year: "numeric", month: "2-digit", day: "2-digit" };
 							}
+							if (mediaInfo.localDateTime && /^\s*(DateTimeOriginal|localDateTime)\s*$/.test(tag)) {
+								// Capture time from Immich, see mapImmichExifToWallpanel
+								options.timeZone = "UTC";
+							}
 							val = date.toLocaleDateString((elHass.hass || elHass.__hass).locale.language, options);
 						}
 						if (typeof val === "object") {
@@ -5021,10 +5025,9 @@ function initWallpanel() {
 				const mapped = { ...exifInfo };
 				if (exifInfo.dateTimeOriginal) {
 					// dateTimeOriginal is a UTC timestamp. localDateTime is the time at the place where the photo was taken,
-					// marked as UTC. Without the zone it is displayed unchanged, like DateTimeOriginal from EXIF data.
-					mapped.DateTimeOriginal = localDateTime
-						? localDateTime.replace(/(Z|[+-]\d\d:?\d\d)$/i, "")
-						: exifInfo.dateTimeOriginal;
+					// marked as UTC, so it has to be formatted in UTC to be displayed unchanged.
+					mapped.DateTimeOriginal = localDateTime || exifInfo.dateTimeOriginal;
+					if (localDateTime) mapped.localDateTime = localDateTime;
 				}
 				if (exifInfo.make) mapped.Make = exifInfo.make;
 				if (exifInfo.model) mapped.Model = exifInfo.model;
